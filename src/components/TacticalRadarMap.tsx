@@ -82,11 +82,44 @@ export function TacticalRadarMap({
         attributionControl: true,
       });
 
-      L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-        attribution: '&copy; OpenStreetMap contributors',
-        maxZoom: 19,
-        className: 'osm-dark-tiles',
-      }).addTo(map);
+      // Verified free Esri ArcGIS Online tiles (zero API key, CORS *, no watermark).
+      // Primary: dark-graded World Imagery for razor-sharp campus building detail at z17-18.
+      // Fallback: World Dark Gray Base (maxNativeZoom 16). Note Esri URL order is {z}/{y}/{x}.
+      const sat = L.tileLayer(
+        'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+        {
+          attribution: 'Tiles &copy; Esri &mdash; Source: Esri, Maxar, Earthstar Geographics',
+          maxNativeZoom: 18,
+          maxZoom: 20,
+          className: 'esri-sat-tactical',
+          crossOrigin: true,
+        }
+      );
+      let fallbackAdded = false;
+      sat.on('tileerror', () => {
+        if (fallbackAdded || !mapRef.current) return;
+        fallbackAdded = true;
+        L.tileLayer(
+          'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}',
+          {
+            attribution: 'Tiles &copy; Esri',
+            maxNativeZoom: 16,
+            maxZoom: 20,
+            crossOrigin: true,
+          }
+        ).addTo(mapRef.current);
+      });
+      sat.addTo(map);
+      // Subtle dark reference labels over satellite imagery
+      L.tileLayer(
+        'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}',
+        {
+          maxNativeZoom: 16,
+          maxZoom: 20,
+          opacity: 0.72,
+          crossOrigin: true,
+        }
+      ).addTo(map);
 
       const group = L.layerGroup().addTo(map);
       mapRef.current = map;

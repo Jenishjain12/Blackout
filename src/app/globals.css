@@ -32,6 +32,9 @@
 .osm-dark-tiles {
   filter: invert(100%) hue-rotate(180deg) brightness(82%) contrast(92%) grayscale(70%);
 }
+.esri-sat-tactical {
+  filter: brightness(0.62) contrast(1.14) saturate(0.28);
+}
 .leaflet-popup-content-wrapper,
 .leaflet-popup-tip {
   background: #111114 !important;

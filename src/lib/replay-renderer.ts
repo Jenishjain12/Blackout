@@ -81,7 +81,7 @@ export class ReplayRenderer {
     const img = new Image();
     img.crossOrigin = 'anonymous';
     img.onload = () => {
-      // Dark-invert OSM tile once via offscreen canvas (cross-browser incl. iOS Safari)
+      // Dark-desaturate Esri satellite tile once on offscreen canvas (cross-browser incl. iOS Safari)
       try {
         const off = document.createElement('canvas');
         off.width = img.naturalWidth || 256;
@@ -93,24 +93,24 @@ export class ReplayRenderer {
           const d = pixels.data;
           for (let i = 0; i < d.length; i += 4) {
             const lum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
-            const inv = (255 - lum) * 0.72;
-            d[i] = inv;
-            d[i + 1] = inv;
-            d[i + 2] = inv + 4;
+            d[i] = Math.min(255, (d[i] * 0.25 + lum * 0.75) * 0.52);
+            d[i + 1] = Math.min(255, (d[i + 1] * 0.25 + lum * 0.75) * 0.52);
+            d[i + 2] = Math.min(255, (d[i + 2] * 0.25 + lum * 0.75) * 0.56);
           }
           g.putImageData(pixels, 0, 0);
           this.tileCache.set(key, off);
           return;
         }
       } catch {
-        // Fallback to raw image if tainted
+        // Fallback to raw image if canvas read fails
       }
       this.tileCache.set(key, img);
     };
     img.onerror = () => {
       this.tileCache.set(key, 'ERR');
     };
-    img.src = `https://tile.openstreetmap.org/${z}/${x}/${y}.png`;
+    // Note Esri ArcGIS Online tile order is /{z}/{y}/{x} (y before x!)
+    img.src = `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${y}/${x}`;
     this.tileCache.set(key, img);
     return null;
   }
@@ -232,7 +232,7 @@ export class ReplayRenderer {
     ctx.fillStyle = '#09090B';
     ctx.fillRect(0, 0, w, h);
 
-    // 2. Free OpenStreetMap background tiles (dark-inverted offline; CORS-safe grid fallback)
+    // 2. Free Esri World Imagery background tiles (dark monochrome tint; CORS-safe grid fallback)
     if (options.useMapTiles) {
       const z = 17;
       const n = Math.pow(2, z);

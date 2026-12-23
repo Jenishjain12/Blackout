@@ -51,11 +51,27 @@ export function ZoneDrawMap({
         zoom,
       });
 
-      L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-        attribution: '&copy; OpenStreetMap contributors',
-        maxZoom: 19,
-        className: 'osm-dark-tiles',
-      }).addTo(map);
+      // High-res Esri satellite imagery lets admins trace exact campus buildings
+      // for Safe Zones & Red Zones (zero API key, Esri order is {z}/{y}/{x}).
+      L.tileLayer(
+        'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+        {
+          attribution: 'Tiles &copy; Esri &mdash; Source: Esri, Maxar, Earthstar Geographics',
+          maxNativeZoom: 18,
+          maxZoom: 20,
+          className: 'esri-sat-tactical',
+          crossOrigin: true,
+        }
+      ).addTo(map);
+      L.tileLayer(
+        'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}',
+        {
+          maxNativeZoom: 16,
+          maxZoom: 20,
+          opacity: 0.72,
+          crossOrigin: true,
+        }
+      ).addTo(map);
 
       layerRef.current = L.layerGroup().addTo(map);
       draftLayerRef.current = L.layerGroup().addTo(map);
