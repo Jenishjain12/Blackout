@@ -228,14 +228,18 @@ export default function DisplayPage() {
                     className={cn(
                       'animate-ticker-in border border-hairline bg-obsidian px-3 py-2.5',
                       idx === 0 && ev.type === 'ELIMINATION' && 'border-crimson/60',
-                      idx === 0 && ev.type === 'WAVE_START' && 'border-amber-signal/60'
+                      idx === 0 &&
+                        (ev.type === 'WAVE_START' || ev.type === 'COMPLIANCE_REMINDER') &&
+                        'border-amber-signal/60'
                     )}
                   >
                     <div className="flex items-center justify-between gap-2 font-mono text-[10px] uppercase tracking-wider text-muted">
                       <span
                         className={cn(
                           ev.type === 'ELIMINATION' && 'text-crimson-bright',
-                          (ev.type === 'WAVE_START' || ev.type === 'SECTOR_CHANGE') &&
+                          (ev.type === 'WAVE_START' ||
+                            ev.type === 'SECTOR_CHANGE' ||
+                            ev.type === 'COMPLIANCE_REMINDER') &&
                             'text-amber-bright',
                           ev.type === 'GAME_OVER' && 'text-emerald-bright'
                         )}

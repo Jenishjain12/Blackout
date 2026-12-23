@@ -25,6 +25,7 @@ import {
   Radio,
   RefreshCw,
   Search,
+  ShieldAlert,
   Sparkles,
   Trash2,
   Upload,
@@ -34,6 +35,7 @@ import {
 } from 'lucide-react';
 import { PhaseBadge } from '@/components/PhaseBadge';
 import { LoopGraphAdmin } from '@/components/LoopGraphAdmin';
+import { ComplianceQueueAdmin } from '@/components/ComplianceQueueAdmin';
 import { PrintableBadges } from '@/components/PrintableBadges';
 import { PrintableCheckpoints } from '@/components/PrintableCheckpoints';
 import { useAuthUser } from '@/hooks/useRealtimeGame';
@@ -61,6 +63,7 @@ type AdminTab =
   | 'LOOP'
   | 'PLAYERS'
   | 'WAVES'
+  | 'COMPLIANCE'
   | 'DISPUTES'
   | 'PRINT'
   | 'DEMO';
@@ -72,6 +75,7 @@ interface AdminOverviewResponse {
   players: AdminPlayerRow[];
   loopNodes: AdminLoopNode[];
   disputes: DisputeDoc[];
+  openComplianceCount?: number;
   waves: WaveDoc[];
   checkpoints: CheckpointDoc[];
   auditLogs: AuditLogDoc[];
@@ -90,6 +94,7 @@ export default function AdminPage() {
 
   const [tab, setTab] = useState<AdminTab>('OVERVIEW');
   const [data, setData] = useState<AdminOverviewResponse | null>(null);
+  const [openComplianceCount, setOpenComplianceCount] = useState(0);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
@@ -138,6 +143,7 @@ export default function AdminPage() {
         requireAuth: true,
       });
       setData(res);
+      setOpenComplianceCount(res.openComplianceCount ?? 0);
       setSectorsDraft(res.sectors);
       setSafeZonesDraft(res.gameState.safeZones.join('\n'));
     } catch (err) {
@@ -530,6 +536,11 @@ export default function AdminPage() {
               { id: 'LOOP', label: 'Loop Graph', icon: GitBranch },
               { id: 'PLAYERS', label: `Players (${data?.players.length ?? 0})`, icon: Users },
               { id: 'WAVES', label: 'Waves & Sectors', icon: Layers },
+              {
+                id: 'COMPLIANCE',
+                label: `Compliance${openComplianceCount > 0 ? ` (${openComplianceCount})` : ''}`,
+                icon: ShieldAlert,
+              },
               { id: 'DISPUTES', label: `Disputes (${openDisputesCount})`, icon: Flag },
               { id: 'PRINT', label: 'Print Studio', icon: Printer },
               { id: 'DEMO', label: 'Demo Mode', icon: Sparkles },
@@ -549,7 +560,12 @@ export default function AdminPage() {
                   : 'border-transparent text-muted hover:text-titanium'
               )}
             >
-              <Icon className="h-3.5 w-3.5" />
+              <Icon
+                className={cn(
+                  'h-3.5 w-3.5',
+                  id === 'COMPLIANCE' && openComplianceCount > 0 && 'animate-pulse text-crimson-bright'
+                )}
+              />
               {label}
             </button>
           ))}
@@ -1012,6 +1028,7 @@ export default function AdminPage() {
                       <th className="px-4 py-2.5">Join Code</th>
                       <th className="px-4 py-2.5">Status</th>
                       <th className="px-4 py-2.5">Tags</th>
+                      <th className="px-4 py-2.5">Strike</th>
                       <th className="px-4 py-2.5">Device</th>
                       <th className="px-4 py-2.5 text-right">Actions</th>
                     </tr>
@@ -1053,11 +1070,40 @@ export default function AdminPage() {
                         <td className="tabular px-4 py-2.5 font-mono text-ink">
                           {p.tagsCount}
                         </td>
+                        <td className="tabular px-4 py-2.5 font-mono text-[10px]">
+                          {(p.badgeStrikes ?? 0) > 0 ? (
+                            <span className="border border-amber-signal bg-amber-signal/15 px-1.5 py-0.5 font-bold text-amber-bright">
+                              {p.badgeStrikes}/2
+                            </span>
+                          ) : (
+                            <span className="text-muted">0/2</span>
+                          )}
+                        </td>
                         <td className="px-4 py-2.5 font-mono text-[10px] text-muted">
                           {p.claimed ? 'LINKED' : 'UNCLAIMED'}
                         </td>
                         <td className="px-4 py-2.5 text-right">
                           <div className="inline-flex items-center gap-1.5">
+                            {p.status !== 'DISQUALIFIED' && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void runAction(
+                                    'Warn Player',
+                                    () =>
+                                      apiFetch(`/api/admin/players/${p.playerId}/warn`, {
+                                        method: 'POST',
+                                        requireAuth: true,
+                                        body: JSON.stringify({ reason: 'WRISTBAND_REMOVED' }),
+                                      }),
+                                    `Send an anonymous Event Control Strike warning to ${p.displayName}?`
+                                  )
+                                }
+                                className="border border-amber-signal/50 px-2 py-1 font-mono text-[9px] uppercase text-amber-bright hover:bg-amber-signal hover:text-obsidian"
+                              >
+                                <ShieldAlert className="inline h-3 w-3" /> Warn
+                              </button>
+                            )}
                             {p.claimed && (
                               <button
                                 type="button"
@@ -1295,7 +1341,19 @@ export default function AdminPage() {
           </div>
         )}
 
-        {/* ================= TAB 5: DISPUTES & AUDIT LOG ================= */}
+        {/* ================= TAB 5: BADGE COMPLIANCE QUEUE ================= */}
+        {tab === 'COMPLIANCE' && (
+          <ComplianceQueueAdmin
+            nowMs={nowMs}
+            onCountsChange={setOpenComplianceCount}
+            onActionDone={(msg, kind) => {
+              showToast(msg, kind);
+              void fetchOverview();
+            }}
+          />
+        )}
+
+        {/* ================= TAB 6: DISPUTES & AUDIT LOG ================= */}
         {tab === 'DISPUTES' && data && (
           <div className="flex flex-col gap-5">
             <section className="border border-hairline bg-graphite p-5">
@@ -1515,8 +1573,8 @@ export default function AdminPage() {
               </button>
             </div>
 
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-              {(['TAG', 'WAVE_START', 'WAVE_CLOSE', 'SHRINK_SECTOR'] as const).map((t) => (
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+              {(['TAG', 'WAVE_START', 'WAVE_CLOSE', 'SHRINK_SECTOR', 'BADGE_REPORT'] as const).map((t) => (
                 <button
                   key={t}
                   type="button"
@@ -1530,9 +1588,14 @@ export default function AdminPage() {
                       })
                     )
                   }
-                  className="border border-hairline-active bg-carbon py-2 font-mono text-[10px] uppercase tracking-wider text-titanium hover:border-ink hover:text-ink"
+                  className={cn(
+                    'border py-2 font-mono text-[10px] uppercase tracking-wider hover:border-ink hover:text-ink',
+                    t === 'BADGE_REPORT'
+                      ? 'border-amber-signal/60 bg-amber-signal/10 text-amber-bright'
+                      : 'border-hairline-active bg-carbon text-titanium'
+                  )}
                 >
-                  {t.replace('_', ' ')}
+                  {t === 'BADGE_REPORT' ? 'Badge Report' : t.replace('_', ' ')}
                 </button>
               ))}
             </div>

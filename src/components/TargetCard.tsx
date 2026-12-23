@@ -1,7 +1,7 @@
 'use client';
 
 import { motion, AnimatePresence } from 'framer-motion';
-import { Radio, ShieldCheck } from 'lucide-react';
+import { Radio, ShieldAlert, ShieldCheck } from 'lucide-react';
 import type { PlayerTargetView } from '@/types/game';
 import { cn, formatTimeIST } from '@/lib/cn';
 
@@ -9,6 +9,8 @@ interface TargetCardProps {
   target: PlayerTargetView | null;
   phaseLabel?: string;
   isHeadStart?: boolean;
+  onReportBadge?: () => void;
+  reportDisabledReason?: string | null;
   className?: string;
 }
 
@@ -19,6 +21,8 @@ interface TargetCardProps {
 export function TargetCard({
   target,
   isHeadStart = false,
+  onReportBadge,
+  reportDisabledReason,
   className,
 }: TargetCardProps) {
   if (!target) {
@@ -117,6 +121,21 @@ export function TargetCard({
               </div>
             )}
           </div>
+
+          {/* Discreet confidential compliance report trigger */}
+          {!isHeadStart && onReportBadge && (
+            <div className="mt-3 flex justify-end border-t border-hairline/70 pt-3">
+              <button
+                type="button"
+                disabled={Boolean(reportDisabledReason)}
+                onClick={onReportBadge}
+                className="inline-flex min-h-[36px] items-center gap-1.5 border border-hairline bg-obsidian px-3 py-1.5 font-mono text-[10px] uppercase tracking-[0.14em] text-titanium transition hover:border-amber-signal/60 hover:text-amber-bright disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <ShieldAlert className="h-3 w-3" />
+                {reportDisabledReason || 'Report Hidden Badge'}
+              </button>
+            </div>
+          )}
         </div>
       </motion.div>
     </AnimatePresence>

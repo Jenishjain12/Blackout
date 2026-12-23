@@ -77,6 +77,12 @@ export async function POST(req: Request) {
         failedCodeAttempts: 0,
         failedCodeWindowStartMs: 0,
         codeLockoutUntilMs: null,
+        badgeStrikes: 0,
+        activeWarning: null,
+        complianceHistory: [],
+        lastComplianceReportAtMs: null,
+        totalComplianceReportsFiled: 0,
+        complianceReportCooldownUntilMs: null,
         checkedInAtMs: p.checkedInAtMs ?? nowMs,
         updatedAtMs: nowMs,
       });

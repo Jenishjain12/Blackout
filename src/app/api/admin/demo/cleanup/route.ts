@@ -35,6 +35,15 @@ export async function POST(req: Request) {
       removedCount++;
     }
 
+    // Also remove demo compliance reports cleanly
+    const demoReportsSnap = await db
+      .collection('compliance_reports')
+      .where('isDemo', '==', true)
+      .get();
+    for (const r of demoReportsSnap.docs) {
+      batch.delete(r.ref);
+    }
+
     // Restore default sector statuses if no real players are alive
     const realAliveSnap = await db
       .collection('players_admin')

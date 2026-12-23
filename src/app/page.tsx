@@ -295,6 +295,12 @@ export default function EntryPage() {
                     <strong>Sportsmanship & fair play.</strong> Safe Zone violations trigger immediate disqualification and dispute revert.
                   </span>
                 </li>
+                <li className="flex items-start gap-2.5">
+                  <span className="font-mono text-crimson-bright">05</span>
+                  <span>
+                    <strong>Badge visibility.</strong> Wristbands must remain worn visibly on your wrist at all times. Removing, hiding, or blocking your QR/code triggers a strike and repeat violations lead to removal.
+                  </span>
+                </li>
               </ul>
 
               {error && (

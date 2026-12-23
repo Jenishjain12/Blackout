@@ -12,14 +12,21 @@ import {
   LogOut,
   RefreshCw,
   Search,
+  ShieldAlert,
   UserCheck,
   UserMinus,
   X,
 } from 'lucide-react';
 import { QrScannerView } from '@/components/QrScannerModal';
 import { apiFetch, type ApiFetchError } from '@/lib/api-client';
+import { COMPLIANCE_REASON_LABELS } from '@/lib/constants';
 import { cn, formatTimeIST } from '@/lib/cn';
-import type { DisputeDoc, PlayerStatus } from '@/types/game';
+import type {
+  ComplianceReason,
+  ComplianceReportView,
+  DisputeDoc,
+  PlayerStatus,
+} from '@/types/game';
 
 interface MarshalPlayerRow {
   playerId: string;
@@ -36,6 +43,8 @@ interface MarshalPlayerRow {
   isPingExposed: boolean;
   lastSectorName: string | null;
   lastCheckInWaveNumber: number;
+  badgeStrikes?: number;
+  hasActiveWarning?: boolean;
 }
 
 export default function MarshalPage() {
@@ -46,10 +55,18 @@ export default function MarshalPage() {
   const [loginBusy, setLoginBusy] = useState(false);
   const [loginError, setLoginError] = useState<string | null>(null);
 
-  const [tab, setTab] = useState<'LOOKUP' | 'MANUAL_TAG' | 'DISPUTES'>('LOOKUP');
+  const [tab, setTab] = useState<'LOOKUP' | 'MANUAL_TAG' | 'COMPLIANCE' | 'DISPUTES'>('LOOKUP');
   const [query, setQuery] = useState('');
   const [players, setPlayers] = useState<MarshalPlayerRow[]>([]);
   const [disputes, setDisputes] = useState<DisputeDoc[]>([]);
+  const [complianceReports, setComplianceReports] = useState<ComplianceReportView[]>([]);
+  const [openComplianceCount, setOpenComplianceCount] = useState(0);
+  const [complianceBusyId, setComplianceBusyId] = useState<string | null>(null);
+  const [flagPlayerId, setFlagPlayerId] = useState('');
+  const [flagReason, setFlagReason] = useState<ComplianceReason>('WRISTBAND_REMOVED');
+  const [flagNote, setFlagNote] = useState('');
+  const [flagImmediateWarn, setFlagImmediateWarn] = useState(true);
+  const [flagBusy, setFlagBusy] = useState(false);
   const [loading, setLoading] = useState(false);
   const [scannerOpen, setScannerOpen] = useState(false);
   const [toast, setToast] = useState<{ text: string; kind: 'ok' | 'err' } | null>(null);
@@ -103,11 +120,74 @@ export default function MarshalPage() {
     }
   }, []);
 
+  const fetchCompliance = useCallback(async () => {
+    try {
+      const res = await apiFetch<{
+        ok: true;
+        reports: ComplianceReportView[];
+        openCount: number;
+      }>('/api/marshal/compliance');
+      setComplianceReports(res.reports);
+      setOpenComplianceCount(res.openCount);
+    } catch {
+      // ignore
+    }
+  }, []);
+
   useEffect(() => {
     if (!authenticated) return;
     void fetchLookup('');
     void fetchDisputes();
-  }, [authenticated, fetchLookup, fetchDisputes]);
+    void fetchCompliance();
+  }, [authenticated, fetchLookup, fetchDisputes, fetchCompliance]);
+
+  const handleMarshalSpotFlag = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!flagPlayerId || flagBusy) return;
+    setFlagBusy(true);
+    try {
+      const res = await apiFetch<{ ok: true; message: string }>(
+        '/api/marshal/compliance/flag',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            playerId: flagPlayerId,
+            reason: flagReason,
+            note: flagNote.trim(),
+            issueImmediateWarning: flagImmediateWarn,
+          }),
+        }
+      );
+      showToast(res.message);
+      setFlagNote('');
+      setFlagPlayerId('');
+      void fetchCompliance();
+      void fetchLookup(query);
+    } catch (err) {
+      const e = err as ApiFetchError;
+      showToast(e.message || 'Spot flag failed.', 'err');
+    } finally {
+      setFlagBusy(false);
+    }
+  };
+
+  const handleMarshalWarnReport = async (reportId: string) => {
+    setComplianceBusyId(reportId);
+    try {
+      const res = await apiFetch<{ ok: true; message: string }>(
+        `/api/marshal/compliance/${reportId}/warn`,
+        { method: 'POST', body: JSON.stringify({}) }
+      );
+      showToast(res.message);
+      void fetchCompliance();
+      void fetchLookup(query);
+    } catch (err) {
+      const e = err as ApiFetchError;
+      showToast(e.message || 'Warning failed.', 'err');
+    } finally {
+      setComplianceBusyId(null);
+    }
+  };
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -278,31 +358,46 @@ export default function MarshalPage() {
         </button>
       </header>
 
-      {/* 3 Big Thumb-Friendly Tabs */}
-      <nav className="grid grid-cols-3 border-b border-hairline bg-obsidian">
+      {/* 4 Big Thumb-Friendly Tabs */}
+      <nav className="grid grid-cols-4 border-b border-hairline bg-obsidian">
         <button
           type="button"
           onClick={() => setTab('LOOKUP')}
           className={cn(
-            'touch-target border-b-2 py-3 font-mono text-[10px] font-semibold uppercase tracking-[0.12em]',
+            'touch-target border-b-2 py-3 font-mono text-[10px] font-semibold uppercase tracking-[0.1em]',
             tab === 'LOOKUP'
               ? 'border-amber-signal bg-graphite text-ink'
               : 'border-transparent text-muted'
           )}
         >
-          Lookup & Desk
+          Lookup
         </button>
         <button
           type="button"
           onClick={() => setTab('MANUAL_TAG')}
           className={cn(
-            'touch-target border-b-2 py-3 font-mono text-[10px] font-semibold uppercase tracking-[0.12em]',
+            'touch-target border-b-2 py-3 font-mono text-[10px] font-semibold uppercase tracking-[0.1em]',
             tab === 'MANUAL_TAG'
               ? 'border-crimson bg-graphite text-ink'
               : 'border-transparent text-muted'
           )}
         >
-          Manual Tag
+          Tag
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setTab('COMPLIANCE');
+            void fetchCompliance();
+          }}
+          className={cn(
+            'touch-target border-b-2 py-3 font-mono text-[10px] font-semibold uppercase tracking-[0.1em]',
+            tab === 'COMPLIANCE'
+              ? 'border-amber-signal bg-graphite text-ink'
+              : 'border-transparent text-muted'
+          )}
+        >
+          Badges{openComplianceCount > 0 ? ` (${openComplianceCount})` : ''}
         </button>
         <button
           type="button"
@@ -311,7 +406,7 @@ export default function MarshalPage() {
             void fetchDisputes();
           }}
           className={cn(
-            'touch-target border-b-2 py-3 font-mono text-[10px] font-semibold uppercase tracking-[0.12em]',
+            'touch-target border-b-2 py-3 font-mono text-[10px] font-semibold uppercase tracking-[0.1em]',
             tab === 'DISPUTES'
               ? 'border-amber-signal bg-graphite text-ink'
               : 'border-transparent text-muted'
@@ -401,20 +496,27 @@ export default function MarshalPage() {
                           {p.branch} • {p.year} YR • CODE: {p.joinCode}
                         </p>
                       </div>
-                      <span
-                        className={cn(
-                          'border px-2 py-0.5 font-mono text-[9px] uppercase tracking-wider',
-                          p.status === 'ALIVE'
-                            ? 'border-emerald-signal/50 text-emerald-bright'
-                            : p.status === 'CHECKED_IN'
-                              ? 'border-amber-signal/50 text-amber-bright'
-                              : p.status === 'ELIMINATED' || p.status === 'DISQUALIFIED'
-                                ? 'border-crimson/50 text-crimson-bright'
-                                : 'border-hairline text-muted'
+                      <div className="flex flex-col items-end gap-1">
+                        <span
+                          className={cn(
+                            'border px-2 py-0.5 font-mono text-[9px] uppercase tracking-wider',
+                            p.status === 'ALIVE'
+                              ? 'border-emerald-signal/50 text-emerald-bright'
+                              : p.status === 'CHECKED_IN'
+                                ? 'border-amber-signal/50 text-amber-bright'
+                                : p.status === 'ELIMINATED' || p.status === 'DISQUALIFIED'
+                                  ? 'border-crimson/50 text-crimson-bright'
+                                  : 'border-hairline text-muted'
+                          )}
+                        >
+                          {p.status}
+                        </span>
+                        {(p.badgeStrikes ?? 0) > 0 && (
+                          <span className="border border-amber-signal bg-amber-signal/15 px-1.5 py-0.5 font-mono text-[9px] font-bold text-amber-bright">
+                            STRIKE {p.badgeStrikes}/2
+                          </span>
                         )}
-                      >
-                        {p.status}
-                      </span>
+                      </div>
                     </div>
 
                     <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-hairline pt-3">
@@ -426,6 +528,21 @@ export default function MarshalPage() {
                         >
                           <UserCheck className="h-3.5 w-3.5" />
                           {p.status === 'CHECKED_IN' ? 'Undo Check-In' : 'Mark Checked In'}
+                        </button>
+                      )}
+
+                      {(p.status === 'ALIVE' || p.status === 'CHECKED_IN') && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setFlagPlayerId(p.playerId);
+                            setTab('COMPLIANCE');
+                            void fetchCompliance();
+                          }}
+                          className="touch-target flex flex-1 items-center justify-center gap-1.5 border border-amber-signal/50 bg-amber-signal/10 px-3 py-2 font-mono text-[10px] font-semibold uppercase tracking-wider text-amber-bright"
+                        >
+                          <ShieldAlert className="h-3.5 w-3.5" />
+                          Flag Badge
                         </button>
                       )}
 
@@ -524,7 +641,129 @@ export default function MarshalPage() {
           </form>
         )}
 
-        {/* TAB 3: DISPUTES & INCIDENT LOG */}
+        {/* TAB 3: BADGE COMPLIANCE & SPOT-FLAG */}
+        {tab === 'COMPLIANCE' && (
+          <div className="flex flex-col gap-4">
+            {/* Spot Flag Form */}
+            <form
+              onSubmit={handleMarshalSpotFlag}
+              className="flex flex-col gap-3 border border-hairline bg-graphite p-4"
+            >
+              <div className="flex items-center gap-2 text-amber-bright">
+                <ShieldAlert className="h-4 w-4" />
+                <span className="font-mono text-xs font-semibold uppercase tracking-[0.16em]">
+                  Flag Player Manually (Patrol Spot)
+                </span>
+              </div>
+
+              <select
+                required
+                value={flagPlayerId}
+                onChange={(e) => setFlagPlayerId(e.target.value)}
+                className="touch-target border border-hairline-active bg-obsidian px-3 text-xs text-ink"
+              >
+                <option value="">Select Player...</option>
+                {players
+                  .filter((p) => p.status === 'ALIVE' || p.status === 'CHECKED_IN')
+                  .map((p) => (
+                    <option key={p.playerId} value={p.playerId}>
+                      #{String(p.badgeNumber).padStart(3, '0')} — {p.displayName} (Strike {p.badgeStrikes ?? 0}/2)
+                    </option>
+                  ))}
+              </select>
+
+              <select
+                value={flagReason}
+                onChange={(e) => setFlagReason(e.target.value as ComplianceReason)}
+                className="touch-target border border-hairline-active bg-obsidian px-3 text-xs text-ink"
+              >
+                {(Object.keys(COMPLIANCE_REASON_LABELS) as ComplianceReason[]).map((k) => (
+                  <option key={k} value={k}>
+                    {COMPLIANCE_REASON_LABELS[k]}
+                  </option>
+                ))}
+              </select>
+
+              <input
+                type="text"
+                maxLength={280}
+                value={flagNote}
+                onChange={(e) => setFlagNote(e.target.value)}
+                placeholder="Brief observation (e.g., wristband in pocket near OAT)..."
+                className="touch-target border border-hairline-active bg-obsidian px-3 text-xs text-ink"
+              />
+
+              <label className="flex items-center gap-2 text-xs text-titanium">
+                <input
+                  type="checkbox"
+                  checked={flagImmediateWarn}
+                  onChange={(e) => setFlagImmediateWarn(e.target.checked)}
+                />
+                Issue anonymous Strike 1 warning immediately
+              </label>
+
+              <button
+                type="submit"
+                disabled={flagBusy || !flagPlayerId}
+                className="touch-target bg-amber-signal py-3 font-mono text-xs font-bold uppercase tracking-[0.16em] text-obsidian disabled:opacity-40"
+              >
+                {flagBusy ? 'Submitting...' : 'Submit Compliance Flag'}
+              </button>
+            </form>
+
+            {/* Open / Warned Queue */}
+            <div className="flex flex-col gap-2.5">
+              {complianceReports.map((r) => (
+                <div
+                  key={r.id}
+                  className={cn(
+                    'border bg-graphite p-4',
+                    r.status === 'OPEN' ? 'border-crimson/60' : 'border-amber-signal/50'
+                  )}
+                >
+                  <div className="flex items-center justify-between font-mono text-[10px] uppercase tracking-wider">
+                    <span className="text-amber-bright">{r.reasonLabel}</span>
+                    <span className="tabular text-muted">{formatTimeIST(r.createdAtMs)}</span>
+                  </div>
+                  <p className="mt-1.5 text-sm font-bold text-ink">
+                    #{String(r.accused.badgeNumber).padStart(3, '0')} {r.accused.displayName}
+                  </p>
+                  <p className="font-mono text-[10px] text-titanium">
+                    {r.accused.branch} • {r.accused.year} • STRIKE {r.accused.badgeStrikes}/2 •{' '}
+                    {r.sectorName || 'Unspecified'}
+                  </p>
+                  {r.note && (
+                    <p className="mt-2 border border-hairline bg-obsidian p-2 text-xs text-ink">
+                      {r.note}
+                    </p>
+                  )}
+
+                  {r.status === 'OPEN' && r.accused.badgeStrikes === 0 ? (
+                    <button
+                      type="button"
+                      disabled={complianceBusyId === r.id}
+                      onClick={() => void handleMarshalWarnReport(r.id)}
+                      className="touch-target mt-3 w-full bg-amber-signal py-2.5 font-mono text-[11px] font-bold uppercase tracking-wider text-obsidian disabled:opacity-40"
+                    >
+                      {complianceBusyId === r.id ? 'Sending...' : 'Issue Strike 1 Warning'}
+                    </button>
+                  ) : (
+                    <p className="mt-3 border-t border-hairline pt-2 font-mono text-[10px] uppercase text-crimson-bright">
+                      Escalate to Admin (/admin) for Strike 2 / Removal
+                    </p>
+                  )}
+                </div>
+              ))}
+              {complianceReports.length === 0 && (
+                <p className="py-8 text-center text-xs text-muted">
+                  No open or warned compliance reports right now.
+                </p>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* TAB 4: DISPUTES & INCIDENT LOG */}
         {tab === 'DISPUTES' && (
           <div className="flex flex-col gap-3">
             {disputes.map((d) => (

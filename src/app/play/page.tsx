@@ -16,6 +16,7 @@ import {
   Radio,
   ScanLine,
   Shield,
+  ShieldAlert,
   Trophy,
   WifiOff,
   X,
@@ -24,6 +25,8 @@ import { PhaseBadge } from '@/components/PhaseBadge';
 import { TargetCard } from '@/components/TargetCard';
 import { EliminationDrawer } from '@/components/EliminationDrawer';
 import { SectorMapSvg } from '@/components/SectorMapSvg';
+import { ReportBadgeSheet } from '@/components/ReportBadgeSheet';
+import { ComplianceWarningModal } from '@/components/ComplianceWarningModal';
 import {
   useAuthUser,
   useOnlineStatus,
@@ -46,6 +49,8 @@ export default function PlayPage() {
 
   const [drawerMode, setDrawerMode] = useState<'TAG' | 'CHECKPOINT' | null>(null);
   const [safeZonesOpen, setSafeZonesOpen] = useState(false);
+  const [reportSheetOpen, setReportSheetOpen] = useState(false);
+  const [strikeInfoOpen, setStrikeInfoOpen] = useState(false);
   const [disputeOpen, setDisputeOpen] = useState(false);
   const [disputeReason, setDisputeReason] = useState<DisputeReason>('SAFE_ZONE');
   const [disputeNote, setDisputeNote] = useState('');
@@ -141,6 +146,18 @@ export default function PlayPage() {
     nowMs - player.recap.eliminatedAtMs <= DISPUTE_WINDOW_MS;
 
   const targetPingSectorId = player.target?.lastKnownPing?.sectorId ?? null;
+  const badgeStrikes = player.badgeStrikes ?? 0;
+  const reportCooldownSec =
+    player.complianceReportCooldownUntilMs && player.complianceReportCooldownUntilMs > nowMs
+      ? Math.ceil((player.complianceReportCooldownUntilMs - nowMs) / 1000)
+      : 0;
+  const reportDisabledReason = player.hasOpenComplianceReport
+    ? 'Report Under Review'
+    : reportCooldownSec > 0
+      ? `Cooldown ${reportCooldownSec}s`
+      : phase === 'PAUSED'
+        ? 'Paused'
+        : null;
 
   return (
     <main className="flex min-h-screen flex-col bg-obsidian pb-28 text-ink">
@@ -162,6 +179,16 @@ export default function PlayPage() {
           </div>
 
           <div className="flex items-center gap-2">
+            {badgeStrikes > 0 && player.status === 'ALIVE' && (
+              <button
+                type="button"
+                onClick={() => setStrikeInfoOpen(true)}
+                className="inline-flex items-center gap-1 border border-amber-signal bg-amber-signal/15 px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider text-amber-bright"
+              >
+                <ShieldAlert className="h-3 w-3" />
+                STRIKE {badgeStrikes}/2
+              </button>
+            )}
             <span className="tabular font-mono text-[11px] font-semibold text-titanium">
               {gameState?.aliveCount ?? 0} ALIVE
             </span>
@@ -389,7 +416,11 @@ export default function PlayPage() {
           phase !== 'ENDED' &&
           player.status === 'ALIVE' && (
             <>
-              <TargetCard target={player.target} />
+              <TargetCard
+                target={player.target}
+                onReportBadge={() => setReportSheetOpen(true)}
+                reportDisabledReason={reportDisabledReason}
+              />
 
               {/* Compact Interactive Campus Sector Schematic */}
               <div className="flex flex-col gap-2">
@@ -672,7 +703,10 @@ export default function PlayPage() {
                   </li>
                 ))}
               </ul>
-              <p className="mt-4 border-t border-hairline pt-3 font-mono text-[10px] uppercase tracking-wider text-muted">
+              <div className="mt-4 border-t border-hairline pt-3 text-[11px] leading-relaxed text-amber-bright">
+                Wristbands must remain worn visibly on your wrist at all times. Removing, hiding, or blocking your QR/code triggers a strike and repeat violations lead to removal.
+              </div>
+              <p className="mt-2 font-mono text-[10px] uppercase tracking-wider text-muted">
                 Zero running • Zero contact • No props
               </p>
             </motion.div>
@@ -737,6 +771,59 @@ export default function PlayPage() {
                   {disputeBusy ? 'Submitting...' : 'Submit Dispute'}
                 </button>
               </form>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Confidential Badge Report Bottom Sheet */}
+      <ReportBadgeSheet
+        open={reportSheetOpen}
+        onClose={() => setReportSheetOpen(false)}
+        sectors={sectors}
+        currentSectorId={player.currentSectorId}
+        onSuccess={(msg) => showToast(msg, 'ok')}
+      />
+
+      {/* Blocking Official Compliance Warning Modal */}
+      <ComplianceWarningModal
+        warning={player.activeWarning}
+        onAcknowledged={() => showToast('Warning acknowledged. Keep your badge visible.', 'ok')}
+      />
+
+      {/* Brief Strike Reminder Dialog */}
+      <AnimatePresence>
+        {strikeInfoOpen && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => setStrikeInfoOpen(false)}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-sm border border-amber-signal/60 bg-graphite p-5"
+            >
+              <div className="flex items-center justify-between text-amber-bright">
+                <span className="font-mono text-xs font-semibold uppercase tracking-[0.16em]">
+                  Active Compliance Record • Strike {badgeStrikes}/2
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setStrikeInfoOpen(false)}
+                  className="text-muted hover:text-ink"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <p className="mt-3 text-xs leading-relaxed text-ink">
+                {player.activeWarning?.message ||
+                  'Keep your wristband worn visibly on your wrist and your QR/code unobstructed at all times.'}
+              </p>
+              <p className="mt-3 text-[11px] text-muted">
+                Strikes persist for the remainder of the round. A repeat confirmed violation may result in disqualification.
+              </p>
             </div>
           </motion.div>
         )}

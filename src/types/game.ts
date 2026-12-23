@@ -26,7 +26,8 @@ export type EliminationMethod =
   | 'QR'
   | 'CODE'
   | 'MARSHAL_MANUAL'
-  | 'ADMIN_DQ';
+  | 'ADMIN_DQ'
+  | 'ADMIN_FORFEIT_TAG';
 
 export type AnnouncementLevel = 'INFO' | 'WARNING' | 'CRITICAL';
 
@@ -47,7 +48,125 @@ export type PublicEventType =
   | 'DISQUALIFICATION'
   | 'ANNOUNCEMENT'
   | 'GAME_OVER'
-  | 'DISPUTE_REVERT';
+  | 'DISPUTE_REVERT'
+  | 'COMPLIANCE_REMINDER';
+
+export type ComplianceSource = 'HUNTER_REPORT' | 'MARSHAL_SPOT';
+
+export type ComplianceReason =
+  | 'WRISTBAND_REMOVED'
+  | 'QR_COVERED_OR_HIDDEN'
+  | 'REFUSED_SCAN'
+  | 'BADGE_TAMPERED'
+  | 'OTHER';
+
+export type ComplianceStatus =
+  | 'OPEN'
+  | 'WARNED'
+  | 'RESOLVED_DISMISSED'
+  | 'RESOLVED_DQ'
+  | 'RESOLVED_FORFEIT_TAG';
+
+export type ComplianceHistoryType =
+  | 'WARNING'
+  | 'DISMISSED_FALSE_REPORT'
+  | 'DQ'
+  | 'FORFEIT_OUT';
+
+export interface ComplianceWarning {
+  reportId: string;
+  strikeNumber: number;
+  reasonLabel: string;
+  message: string;
+  issuedAtMs: number;
+  requiresAck: boolean;
+  acknowledgedAtMs: number | null;
+}
+
+export interface PlayerPrivateWarning {
+  warningId: string;
+  strikeNumber: number;
+  reasonLabel: string;
+  message: string;
+  issuedAtMs: number;
+  requiresAck: boolean;
+  acknowledgedAtMs: number | null;
+}
+
+export interface ComplianceHistoryEntry {
+  reportId: string;
+  type: ComplianceHistoryType;
+  reason: string;
+  issuedBy: string;
+  atMs: number;
+  note?: string;
+}
+
+/**
+ * Server-only badge compliance / tamper report (`compliance_reports/{reportId}`).
+ * Zero direct client access.
+ */
+export interface ComplianceReportDoc {
+  id: string;
+  source: ComplianceSource;
+  reporterPlayerId: string | null; // null when MARSHAL_SPOT
+  reporterMarshalId: string | null;
+  accusedPlayerId: string;
+  accusedDisplayName: string;
+  hunterWasEliminatedSince: boolean;
+  reason: ComplianceReason;
+  sectorId: string | null;
+  note: string;
+  hasOfflineProof: boolean;
+  phaseAtReport: GamePhase;
+  status: ComplianceStatus;
+  actionBy: string | null;
+  actionNote: string | null;
+  strikeNumberIssued: number | null;
+  isDemo: boolean;
+  createdAtMs: number;
+  updatedAtMs: number;
+  resolvedAtMs: number | null;
+}
+
+export interface ComplianceReportView {
+  id: string;
+  source: ComplianceSource;
+  reason: ComplianceReason;
+  reasonLabel: string;
+  sectorId: string | null;
+  sectorName: string | null;
+  note: string;
+  hasOfflineProof: boolean;
+  phaseAtReport: GamePhase;
+  status: ComplianceStatus;
+  actionBy: string | null;
+  actionNote: string | null;
+  strikeNumberIssued: number | null;
+  hunterWasEliminatedSince: boolean;
+  createdAtMs: number;
+  updatedAtMs: number;
+  resolvedAtMs: number | null;
+  accused: {
+    playerId: string;
+    badgeNumber: number;
+    displayName: string;
+    branch: string;
+    year: string;
+    status: PlayerStatus;
+    badgeStrikes: number;
+    activeWarningAcked: boolean | null;
+    isDemo: boolean;
+  };
+  // Admin-only reporter snapshot (never included in Marshal payload or players_private)
+  reporter?: {
+    playerId: string | null;
+    displayName: string | null;
+    marshalId: string | null;
+    status: PlayerStatus | null;
+    stillHuntsAccused: boolean;
+  };
+}
 
 export interface GameAnnouncement {
   id: string;
@@ -165,6 +284,12 @@ export interface PlayerAdminDoc {
   failedCodeAttempts: number;
   failedCodeWindowStartMs: number;
   codeLockoutUntilMs: number | null;
+  badgeStrikes?: number;
+  activeWarning?: ComplianceWarning | null;
+  complianceHistory?: ComplianceHistoryEntry[];
+  lastComplianceReportAtMs?: number | null;
+  totalComplianceReportsFiled?: number;
+  complianceReportCooldownUntilMs?: number | null;
   isDemo: boolean;
   createdAtMs: number;
   updatedAtMs: number;
@@ -225,6 +350,11 @@ export interface PlayerPrivateDoc {
   recap: PlayerRecapView | null;
   activeDisputeId: string | null;
   codeLockoutUntilMs: number | null;
+  badgeStrikes?: number;
+  activeWarning?: PlayerPrivateWarning | null;
+  canReportTarget?: boolean;
+  complianceReportCooldownUntilMs?: number | null;
+  hasOpenComplianceReport?: boolean;
   updatedAtMs: number;
 }
 
@@ -362,5 +492,8 @@ export interface AdminPlayerRow {
   eliminatedByName: string | null;
   eliminationMethod: EliminationMethod | null;
   codeLockoutUntilMs: number | null;
+  badgeStrikes?: number;
+  hasActiveWarning?: boolean;
+  activeWarningAcked?: boolean | null;
   isDemo: boolean;
 }

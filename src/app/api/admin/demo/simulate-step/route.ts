@@ -12,7 +12,7 @@ import {
   getSectorMap,
   recomputeAndUpdatePublicState,
 } from '@/lib/server-game';
-import type { PlayerAdminDoc, SectorDoc, WaveDoc } from '@/types/game';
+import type { ComplianceReportDoc, PlayerAdminDoc, SectorDoc, WaveDoc } from '@/types/game';
 
 /**
  * Triggers one realistic game beat for faculty/committee demos:
@@ -63,6 +63,52 @@ export async function POST(req: Request) {
   }
 
   try {
+    if (step === 'BADGE_REPORT') {
+      const hunter = alive[crypto.randomInt(0, alive.length)];
+      const accused = alive.find((p) => p.playerId === hunter.targetId);
+      if (!accused) {
+        return NextResponse.json({ error: 'Selected demo hunter has no active target.' }, { status: 409 });
+      }
+      const sectorList = Array.from(sectorMap.values());
+      const randomSector = sectorList[crypto.randomInt(0, sectorList.length)] ?? null;
+      const reasons = [
+        'WRISTBAND_REMOVED',
+        'QR_COVERED_OR_HIDDEN',
+        'REFUSED_SCAN',
+        'BADGE_TAMPERED',
+      ] as const;
+      const reason = reasons[crypto.randomInt(0, reasons.length)];
+      const reportRef = db.collection('compliance_reports').doc();
+      const report: ComplianceReportDoc = {
+        id: reportRef.id,
+        source: 'HUNTER_REPORT',
+        reporterPlayerId: hunter.playerId,
+        reporterMarshalId: null,
+        accusedPlayerId: accused.playerId,
+        accusedDisplayName: accused.displayName,
+        hunterWasEliminatedSince: false,
+        reason,
+        sectorId: randomSector?.id ?? null,
+        note: `[DEMO] Target appeared to cover/remove badge near ${randomSector?.name || 'outdoor path'}.`,
+        hasOfflineProof: true,
+        phaseAtReport: state.phase,
+        status: 'OPEN',
+        actionBy: null,
+        actionNote: null,
+        strikeNumberIssued: null,
+        isDemo: true,
+        createdAtMs: nowMs,
+        updatedAtMs: nowMs,
+        resolvedAtMs: null,
+      };
+      await reportRef.set(report);
+      return NextResponse.json({
+        ok: true,
+        step: 'BADGE_REPORT',
+        message: `Simulated badge-hiding report against ${accused.displayName}. Open the Compliance tab in /admin or /marshal to review!`,
+      });
+    }
+
     if (step === 'TAG') {
       const hunter = alive[crypto.randomInt(0, alive.length)];
       const targetDoc = alive.find((p) => p.playerId === hunter.targetId);

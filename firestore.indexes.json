@@ -37,6 +37,22 @@
       "fields": [
         { "fieldPath": "timestampMs", "order": "DESCENDING" }
       ]
+    },
+    {
+      "collectionGroup": "compliance_reports",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "status", "order": "ASCENDING" },
+        { "fieldPath": "createdAtMs", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "compliance_reports",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "reporterPlayerId", "order": "ASCENDING" },
+        { "fieldPath": "status", "order": "ASCENDING" }
+      ]
     }
   ],
   "fieldOverrides": []

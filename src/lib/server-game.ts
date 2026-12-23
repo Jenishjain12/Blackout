@@ -190,6 +190,12 @@ export function composePlayerPrivateDoc(input: {
     ? sectorMap.get(player.eliminationSectorId)?.name ?? null
     : null;
 
+  const eliminatedByLabel = revealEliminator
+    ? player.eliminatedByName
+    : player.status === 'DISQUALIFIED'
+      ? player.eliminatedByName || 'Removed — Badge Compliance Violation'
+      : null;
+
   const recap: PlayerPrivateDoc['recap'] =
     player.status === 'ELIMINATED' ||
     player.status === 'DISQUALIFIED' ||
@@ -197,12 +203,9 @@ export function composePlayerPrivateDoc(input: {
       ? {
           survivalMinutes,
           eliminatedAtMs: player.eliminatedAtMs,
-          eliminatedByName: revealEliminator
-            ? player.eliminatedByName
-            : player.status === 'DISQUALIFIED'
-              ? 'Coordinator DQ'
-              : null,
-          eliminatedByRevealed: revealEliminator,
+          eliminatedByName: eliminatedByLabel,
+          eliminatedByRevealed:
+            revealEliminator || player.status === 'DISQUALIFIED',
           eliminationSectorName,
           eliminationWaveNumber: player.eliminationWaveNumber,
           finalRank: null,
@@ -214,6 +217,33 @@ export function composePlayerPrivateDoc(input: {
             : null,
         }
       : null;
+
+  // Strictly sanitized warning view — NEVER contains reporter ID, hunterId, or raw report note
+  const activeWarning = player.activeWarning
+    ? {
+        warningId: player.activeWarning.reportId,
+        strikeNumber: player.activeWarning.strikeNumber,
+        reasonLabel: player.activeWarning.reasonLabel,
+        message: player.activeWarning.message,
+        issuedAtMs: player.activeWarning.issuedAtMs,
+        requiresAck: player.activeWarning.requiresAck,
+        acknowledgedAtMs: player.activeWarning.acknowledgedAtMs,
+      }
+    : null;
+
+  const cooldownUntil =
+    player.complianceReportCooldownUntilMs &&
+    player.complianceReportCooldownUntilMs > nowMs
+      ? player.complianceReportCooldownUntilMs
+      : null;
+
+  const canReportTarget =
+    player.status === 'ALIVE' &&
+    Boolean(player.targetId) &&
+    (gameState.phase === 'OPEN_HUNT' ||
+      gameState.phase === 'SHRINKING_ZONE' ||
+      gameState.phase === 'FINALE_1V1') &&
+    !cooldownUntil;
 
   return {
     playerId: player.playerId,
@@ -236,6 +266,10 @@ export function composePlayerPrivateDoc(input: {
       player.codeLockoutUntilMs && player.codeLockoutUntilMs > nowMs
         ? player.codeLockoutUntilMs
         : null,
+    badgeStrikes: player.badgeStrikes ?? 0,
+    activeWarning,
+    canReportTarget,
+    complianceReportCooldownUntilMs: cooldownUntil,
     updatedAtMs: nowMs,
   };
 }

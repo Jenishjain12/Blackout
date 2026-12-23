@@ -6,14 +6,23 @@
 import crypto from 'node:crypto';
 import type {
   AttributionMode,
+  ComplianceHistoryEntry,
+  ComplianceReason,
+  ComplianceWarning,
   GamePhase,
   LeaderboardEntry,
   PlayerAdminDoc,
+  PlayerPrivateWarning,
 } from '@/types/game';
 import {
   BACKUP_CODE_LOCKOUT_MS,
   BACKUP_CODE_MAX_ATTEMPTS,
   BACKUP_CODE_WINDOW_MS,
+  COMPLIANCE_ALLOWED_REPORT_PHASES,
+  COMPLIANCE_COOLDOWN_MS,
+  COMPLIANCE_DEFAULT_WARNING_MESSAGES,
+  COMPLIANCE_MAX_REPORTS_PER_GAME,
+  COMPLIANCE_REASON_LABELS,
   TAG_ALLOWED_PHASES,
 } from '@/lib/constants';
 
@@ -778,4 +787,320 @@ export function buildLeaderboard(
     tagsCount: p.tagsCount,
     status: p.status === 'ALIVE' ? 'ALIVE' : p.status === 'DISQUALIFIED' ? 'DISQUALIFIED' : 'ELIMINATED',
   }));
+}
+
+// ==============================================================================
+// BADGE COMPLIANCE, TAMPER REPORTING & STRIKE SYSTEM (Pure Helpers)
+// ==============================================================================
+
+export type ComplianceCheckResult =
+  | { ok: true }
+  | { ok: false; httpStatus: number; code: string; message: string; retryAfterSeconds?: number };
+
+/**
+ * Validates whether an authenticated hunter may file a confidential badge report
+ * against their server-assigned `hunter.targetId`.
+ */
+export function validateHunterComplianceReport(input: {
+  phase: GamePhase;
+  reporter: Pick<
+    PlayerAdminDoc,
+    'playerId' | 'status' | 'targetId' | 'totalComplianceReportsFiled' | 'complianceReportCooldownUntilMs'
+  >;
+  target: Pick<PlayerAdminDoc, 'playerId' | 'status'> | null;
+  hasExistingOpenReport: boolean;
+  nowMs: number;
+}): ComplianceCheckResult {
+  const { phase, reporter, target, hasExistingOpenReport, nowMs } = input;
+
+  if (!COMPLIANCE_ALLOWED_REPORT_PHASES.has(phase)) {
+    return {
+      ok: false,
+      httpStatus: 409,
+      code: 'COMPLIANCE_PHASE_CLOSED',
+      message: 'Badge compliance reports are only open during active hunt phases.',
+    };
+  }
+
+  if (reporter.status !== 'ALIVE') {
+    return {
+      ok: false,
+      httpStatus: 403,
+      code: 'REPORTER_NOT_ALIVE',
+      message: 'Only active players inside the loop can file target compliance reports.',
+    };
+  }
+
+  if (!reporter.targetId || !target || target.status !== 'ALIVE') {
+    return {
+      ok: false,
+      httpStatus: 409,
+      code: 'NO_ALIVE_TARGET',
+      message: 'You do not currently have an active target to report.',
+    };
+  }
+
+  if (hasExistingOpenReport) {
+    return {
+      ok: false,
+      httpStatus: 429,
+      code: 'REPORT_ALREADY_OPEN',
+      message: 'You already have an open compliance report under Event Control review.',
+    };
+  }
+
+  const cooldownUntil = reporter.complianceReportCooldownUntilMs ?? null;
+  if (cooldownUntil && cooldownUntil > nowMs) {
+    const retryAfterSeconds = Math.max(1, Math.ceil((cooldownUntil - nowMs) / 1000));
+    return {
+      ok: false,
+      httpStatus: 429,
+      code: 'REPORT_COOLDOWN_ACTIVE',
+      message: `Please wait ${retryAfterSeconds}s before submitting another report.`,
+      retryAfterSeconds,
+    };
+  }
+
+  const filed = reporter.totalComplianceReportsFiled ?? 0;
+  if (filed >= COMPLIANCE_MAX_REPORTS_PER_GAME) {
+    return {
+      ok: false,
+      httpStatus: 429,
+      code: 'REPORT_LIMIT_REACHED',
+      message: `Report limit reached (${COMPLIANCE_MAX_REPORTS_PER_GAME} per game). Speak to a Marshal directly if urgent.`,
+    };
+  }
+
+  return { ok: true };
+}
+
+/**
+ * Builds a strictly sanitized warning object safe to mirror into `players_private/{uid}`.
+ * INVARIANT: Never includes reporterPlayerId, hunterId, raw hunter note, or reporter sector.
+ */
+export function buildSanitizedWarning(input: {
+  reportId: string;
+  strikeNumber: number;
+  reason: ComplianceReason;
+  adminMessage?: string | null;
+  nowMs: number;
+}): { adminWarning: ComplianceWarning; privateWarning: PlayerPrivateWarning } {
+  const { reportId, strikeNumber, reason, adminMessage, nowMs } = input;
+  const reasonLabel = COMPLIANCE_REASON_LABELS[reason];
+  const baseMessage =
+    adminMessage && adminMessage.trim().length > 0
+      ? adminMessage.trim().slice(0, 280)
+      : COMPLIANCE_DEFAULT_WARNING_MESSAGES[reason];
+
+  const adminWarning: ComplianceWarning = {
+    reportId,
+    strikeNumber,
+    reasonLabel,
+    message: baseMessage,
+    issuedAtMs: nowMs,
+    requiresAck: true,
+    acknowledgedAtMs: null,
+  };
+
+  const privateWarning: PlayerPrivateWarning = {
+    warningId: reportId,
+    strikeNumber,
+    reasonLabel,
+    message: baseMessage,
+    issuedAtMs: nowMs,
+    requiresAck: true,
+    acknowledgedAtMs: null,
+  };
+
+  return { adminWarning, privateWarning };
+}
+
+export function applyComplianceWarningToPlayer(input: {
+  player: PlayerAdminDoc;
+  reportId: string;
+  reason: ComplianceReason;
+  adminMessage?: string | null;
+  issuedByLabel: string;
+  nowMs: number;
+}): { updatedPlayer: PlayerAdminDoc; strikeNumber: number; privateWarning: PlayerPrivateWarning } {
+  const { player, reportId, reason, adminMessage, issuedByLabel, nowMs } = input;
+  const nextStrike = (player.badgeStrikes ?? 0) + 1;
+  const { adminWarning, privateWarning } = buildSanitizedWarning({
+    reportId,
+    strikeNumber: nextStrike,
+    reason,
+    adminMessage,
+    nowMs,
+  });
+
+  const historyEntry: ComplianceHistoryEntry = {
+    reportId,
+    type: 'WARNING',
+    reason: COMPLIANCE_REASON_LABELS[reason],
+    issuedBy: issuedByLabel,
+    atMs: nowMs,
+    note: adminWarning.message,
+  };
+
+  const updatedPlayer: PlayerAdminDoc = {
+    ...player,
+    badgeStrikes: nextStrike,
+    activeWarning: adminWarning,
+    complianceHistory: [...(player.complianceHistory ?? []), historyEntry],
+    updatedAtMs: nowMs,
+  };
+
+  return { updatedPlayer, strikeNumber: nextStrike, privateWarning };
+}
+
+export function applyComplianceWarningAck(input: {
+  player: PlayerAdminDoc;
+  warningId: string;
+  nowMs: number;
+}):
+  | { ok: true; updatedPlayer: PlayerAdminDoc }
+  | { ok: false; httpStatus: number; message: string } {
+  const { player, warningId, nowMs } = input;
+  const active = player.activeWarning ?? null;
+  if (!active || active.reportId !== warningId) {
+    return {
+      ok: false,
+      httpStatus: 404,
+      message: 'Active compliance warning not found or already superseded.',
+    };
+  }
+  if (active.acknowledgedAtMs) {
+    return { ok: true, updatedPlayer: player };
+  }
+
+  // NOTE: Acknowledging clears the blocking modal ONLY — badgeStrikes persists!
+  const updatedPlayer: PlayerAdminDoc = {
+    ...player,
+    activeWarning: {
+      ...active,
+      acknowledgedAtMs: nowMs,
+    },
+    updatedAtMs: nowMs,
+  };
+  return { ok: true, updatedPlayer };
+}
+
+/**
+ * Computes atomic loop rewiring for an Admin-awarded Forfeit Elimination
+ * (when the original hunter is still ALIVE and actively hunts the accused cheater).
+ */
+export function planComplianceForfeitTag(input: {
+  phase: GamePhase;
+  aliveCount: number;
+  hunter: Pick<
+    PlayerAdminDoc,
+    'playerId' | 'status' | 'targetId' | 'tagsCount'
+  > | null;
+  accused: Pick<
+    PlayerAdminDoc,
+    'playerId' | 'status' | 'targetId' | 'hunterId'
+  >;
+}):
+  | {
+      ok: true;
+      newAliveCount: number;
+      newPhase: GamePhase;
+      hunterNewTargetId: string | null;
+      inheritedTargetNewHunterId: string | null;
+      hunterNewTagsCount: number;
+      gameEnded: boolean;
+      enteredFinale1v1: boolean;
+    }
+  | { ok: false; httpStatus: number; code: string; message: string } {
+  const { phase, aliveCount, hunter, accused } = input;
+
+  if (!TAG_ALLOWED_PHASES.has(phase)) {
+    return {
+      ok: false,
+      httpStatus: 409,
+      code: 'HUNT_NOT_ACTIVE',
+      message: 'Forfeit tags can only be awarded during an active hunt phase.',
+    };
+  }
+
+  if (accused.status !== 'ALIVE') {
+    return {
+      ok: false,
+      httpStatus: 409,
+      code: 'TARGET_ALREADY_OUT',
+      message: 'Target is already eliminated or disqualified — cannot award forfeit tag.',
+    };
+  }
+
+  if (
+    !hunter ||
+    hunter.status !== 'ALIVE' ||
+    hunter.targetId !== accused.playerId ||
+    accused.hunterId !== hunter.playerId
+  ) {
+    return {
+      ok: false,
+      httpStatus: 409,
+      code: 'HUNTER_NO_LONGER_ASSIGNED',
+      message:
+        'Hunter is no longer assigned to this target — use Disqualify & Bridge instead.',
+    };
+  }
+
+  const newAliveCount = Math.max(1, aliveCount - 1);
+  const gameEnded = newAliveCount === 1;
+  const enteredFinale1v1 = newAliveCount === 2;
+  const newPhase: GamePhase = gameEnded
+    ? 'ENDED'
+    : enteredFinale1v1
+      ? 'FINALE_1V1'
+      : phase;
+
+  return {
+    ok: true,
+    newAliveCount,
+    newPhase,
+    hunterNewTargetId: gameEnded ? null : accused.targetId,
+    inheritedTargetNewHunterId: gameEnded ? null : hunter.playerId,
+    hunterNewTagsCount: hunter.tagsCount + 1,
+    gameEnded,
+    enteredFinale1v1,
+  };
+}
+
+export function planComplianceDismiss(input: {
+  reporter: PlayerAdminDoc | null;
+  reportId: string;
+  flagFalseReport: boolean;
+  issuedByLabel: string;
+  nowMs: number;
+  cooldownMs?: number;
+}): PlayerAdminDoc | null {
+  const {
+    reporter,
+    reportId,
+    flagFalseReport,
+    issuedByLabel,
+    nowMs,
+    cooldownMs = COMPLIANCE_COOLDOWN_MS,
+  } = input;
+  if (!reporter) return null;
+
+  const history = [...(reporter.complianceHistory ?? [])];
+  if (flagFalseReport) {
+    history.push({
+      reportId,
+      type: 'DISMISSED_FALSE_REPORT',
+      reason: 'False / spam compliance report',
+      issuedBy: issuedByLabel,
+      atMs: nowMs,
+    });
+  }
+
+  return {
+    ...reporter,
+    complianceReportCooldownUntilMs: nowMs + cooldownMs,
+    complianceHistory: history,
+    updatedAtMs: nowMs,
+  };
 }

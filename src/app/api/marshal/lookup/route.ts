@@ -60,6 +60,8 @@ export async function GET(req: NextRequest) {
       isPingExposed: p.isPingExposed,
       lastSectorName: p.lastSectorId ? sectorMap.get(p.lastSectorId)?.name ?? null : null,
       lastCheckInWaveNumber: p.lastCheckInWaveNumber,
+      badgeStrikes: p.badgeStrikes ?? 0,
+      hasActiveWarning: Boolean(p.activeWarning),
     }));
 
     return NextResponse.json({

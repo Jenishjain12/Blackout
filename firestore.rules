@@ -60,6 +60,10 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    match /compliance_reports/{reportId} {
+      allow read, write: if false;
+    }
+
     match /audit_log/{logId} {
       allow read, write: if false;
     }

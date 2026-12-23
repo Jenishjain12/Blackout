@@ -24,12 +24,13 @@ export async function GET(req: Request) {
   const db = getAdminDb();
 
   try {
-    const [gameState, sectors, playersSnap, disputesSnap, wavesSnap, chkSnap, auditSnap] =
+    const [gameState, sectors, playersSnap, disputesSnap, complianceSnap, wavesSnap, chkSnap, auditSnap] =
       await Promise.all([
         getOrInitGameState(),
         ensureDefaultSectorsAndCheckpoints(),
         db.collection('players_admin').orderBy('badgeNumber', 'asc').get(),
         db.collection('disputes').orderBy('createdAtMs', 'desc').limit(100).get(),
+        db.collection('compliance_reports').where('status', '==', 'OPEN').get(),
         db.collection('waves').orderBy('waveNumber', 'desc').limit(20).get(),
         db.collection('checkpoints').orderBy('sectorId', 'asc').get(),
         db.collection('audit_log').orderBy('timestampMs', 'desc').limit(150).get(),
@@ -56,6 +57,9 @@ export async function GET(req: Request) {
       eliminatedByName: p.eliminatedByName,
       eliminationMethod: p.eliminationMethod,
       codeLockoutUntilMs: p.codeLockoutUntilMs,
+      badgeStrikes: p.badgeStrikes ?? 0,
+      hasActiveWarning: Boolean(p.activeWarning),
+      activeWarningAcked: p.activeWarning ? Boolean(p.activeWarning.acknowledgedAtMs) : null,
       isDemo: p.isDemo,
     }));
 
@@ -84,6 +88,7 @@ export async function GET(req: Request) {
       players,
       loopNodes,
       disputes: disputesSnap.docs.map((d) => d.data() as DisputeDoc),
+      openComplianceCount: complianceSnap.size,
       waves: wavesSnap.docs.map((d) => d.data() as WaveDoc),
       checkpoints: chkSnap.docs.map((d) => d.data() as CheckpointDoc),
       auditLogs: auditSnap.docs.map((d) => d.data() as AuditLogDoc),

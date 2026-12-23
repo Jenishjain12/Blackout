@@ -1,4 +1,4 @@
-import type { GamePhase, SectorDoc } from '@/types/game';
+import type { ComplianceReason, GamePhase, SectorDoc } from '@/types/game';
 
 export const GAME_STATE_DOC_ID = 'current';
 export const DEFAULT_GAME_ID = 'blackout-pravah-2027';
@@ -8,6 +8,45 @@ export const TAG_ALLOWED_PHASES: ReadonlySet<GamePhase> = new Set<GamePhase>([
   'SHRINKING_ZONE',
   'FINALE_1V1',
 ]);
+
+// Badge Compliance & Strike System policy
+export const COMPLIANCE_ALLOWED_REPORT_PHASES: ReadonlySet<GamePhase> = new Set<GamePhase>([
+  'OPEN_HUNT',
+  'SHRINKING_ZONE',
+  'FINALE_1V1',
+]);
+export const COMPLIANCE_MARSHAL_FLAG_PHASES: ReadonlySet<GamePhase> = new Set<GamePhase>([
+  'HEAD_START',
+  'OPEN_HUNT',
+  'SHRINKING_ZONE',
+  'FINALE_1V1',
+]);
+export const COMPLIANCE_COOLDOWN_MS = 5 * 60 * 1000; // 5 minutes after dismissal
+export const COMPLIANCE_MAX_REPORTS_PER_GAME = 4;
+
+export const COMPLIANCE_REASON_LABELS: Record<ComplianceReason, string> = {
+  WRISTBAND_REMOVED: 'Wristband Removed',
+  QR_COVERED_OR_HIDDEN: 'QR / Code Covered',
+  REFUSED_SCAN: 'Refused Scan',
+  BADGE_TAMPERED: 'Badge Tampered',
+  OTHER: 'Other Compliance Issue',
+};
+
+export const COMPLIANCE_DEFAULT_WARNING_MESSAGES: Record<ComplianceReason, string> = {
+  WRISTBAND_REMOVED:
+    'Wear your wristband visibly on your wrist at all times. Removing or pocketing it is a rule violation.',
+  QR_COVERED_OR_HIDDEN:
+    'Keep your QR badge and 4-digit backup code unobstructed and accessible behind the foldable flap.',
+  REFUSED_SCAN:
+    'When cleanly approached outside a Safe Zone, you must allow verification of your badge without blocking or arguing.',
+  BADGE_TAMPERED:
+    'Your badge must remain intact and scannable. Report accidental damage immediately to a Marshal desk.',
+  OTHER:
+    'Follow all BLACKOUT badge visibility and fair-play rules. A repeat confirmed violation may lead to disqualification.',
+};
+
+export const COMPLIANCE_REMINDER_BROADCAST =
+  'Event Control: Keep wristbands visible on your wrist at all times. Violations carry strikes and removal.';
 
 export const PHASE_LABELS: Record<GamePhase, string> = {
   LOBBY: 'STANDBY LOBBY',

@@ -156,7 +156,66 @@ export const adminDqSchema = z.object({
 
 export const adminDemoSimulateSchema = z.object({
   type: z
-    .enum(['AUTO', 'TAG', 'WAVE_START', 'WAVE_CLOSE', 'SHRINK_SECTOR'])
+    .enum(['AUTO', 'TAG', 'WAVE_START', 'WAVE_CLOSE', 'SHRINK_SECTOR', 'BADGE_REPORT'])
     .optional()
     .default('AUTO'),
+});
+
+// ==============================================================================
+// BADGE COMPLIANCE, TAMPER REPORTING & STRIKE SCHEMAS
+// ==============================================================================
+
+export const complianceReasonSchema = z.enum([
+  'WRISTBAND_REMOVED',
+  'QR_COVERED_OR_HIDDEN',
+  'REFUSED_SCAN',
+  'BADGE_TAMPERED',
+  'OTHER',
+]);
+
+/**
+ * NOTE: Strictly does NOT accept `targetId` — server resolves `hunter.targetId`
+ * directly from `players_admin` using the authenticated UID.
+ */
+export const reportBadgeSchema = z.object({
+  reason: complianceReasonSchema,
+  sectorId: z.string().trim().max(80).optional().nullable(),
+  note: z.string().trim().max(280).optional().default(''),
+  hasOfflineProof: z.boolean().optional().default(false),
+});
+
+export const acknowledgeWarningSchema = z.object({
+  warningId: z.string().trim().min(1).max(120),
+  confirmed: z.literal(true, {
+    errorMap: () => ({ message: 'Confirm that you have restored your badge visibly.' }),
+  }),
+});
+
+export const marshalComplianceFlagSchema = z.object({
+  playerId: z.string().trim().min(1).max(100),
+  reason: complianceReasonSchema,
+  sectorId: z.string().trim().max(80).optional().nullable(),
+  note: z.string().trim().max(280).optional().default(''),
+  issueImmediateWarning: z.boolean().optional().default(false),
+  adminMessage: z.string().trim().max(280).optional(),
+});
+
+export const marshalComplianceWarnSchema = z.object({
+  actionNote: z.string().trim().max(240).optional().default(''),
+  adminMessage: z.string().trim().max(280).optional(),
+});
+
+export const adminComplianceResolveSchema = z.object({
+  action: z.enum(['WARN', 'DISMISS', 'DQ', 'FORFEIT_TAG']),
+  adminMessage: z.string().trim().max(280).optional(),
+  actionNote: z.string().trim().max(280).optional().default(''),
+  broadcastReminder: z.boolean().optional().default(false),
+  flagFalseReport: z.boolean().optional().default(false),
+});
+
+export const adminDirectWarnSchema = z.object({
+  reason: complianceReasonSchema.default('WRISTBAND_REMOVED'),
+  adminMessage: z.string().trim().max(280).optional(),
+  actionNote: z.string().trim().max(240).optional().default(''),
+  broadcastReminder: z.boolean().optional().default(false),
 });
