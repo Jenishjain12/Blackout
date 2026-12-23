@@ -28,6 +28,7 @@ export function formatCountdown(remainingMs: number): string {
 }
 
 export function formatTimeIST(timestampMs: number): string {
+  if (!Number.isFinite(timestampMs)) return '--:--:--';
   try {
     return new Intl.DateTimeFormat('en-IN', {
       hour: '2-digit',
@@ -37,7 +38,11 @@ export function formatTimeIST(timestampMs: number): string {
       timeZone: 'Asia/Kolkata',
     }).format(new Date(timestampMs));
   } catch {
-    return new Date(timestampMs).toISOString().slice(11, 19);
+    try {
+      return new Date(timestampMs).toISOString().slice(11, 19);
+    } catch {
+      return '--:--:--';
+    }
   }
 }
 

@@ -532,14 +532,14 @@ export default function PlayPage() {
               </div>
 
               {/* Compact Top Hunters */}
-              {gameState && gameState.leaderboard.length > 0 && (
+              {gameState && (gameState.leaderboard?.length ?? 0) > 0 && (
                 <div className="border border-hairline bg-graphite p-4">
                   <div className="mb-2 flex items-center gap-2 font-mono text-[10px] font-semibold uppercase tracking-[0.2em] text-ink">
                     <Award className="h-3.5 w-3.5 text-amber-bright" />
                     Top Hunters
                   </div>
                   <div className="divide-y divide-hairline">
-                    {gameState.leaderboard.slice(0, 5).map((entry) => (
+                    {(gameState.leaderboard ?? []).slice(0, 5).map((entry) => (
                       <div
                         key={`${entry.rank}-${entry.playerId}`}
                         className="flex items-center justify-between py-2 text-xs"
