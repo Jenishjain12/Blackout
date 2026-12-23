@@ -58,7 +58,44 @@ export type ComplianceReason =
   | 'QR_COVERED_OR_HIDDEN'
   | 'REFUSED_SCAN'
   | 'BADGE_TAMPERED'
+  | 'BLOCKING_OR_SHIELD'
+  | 'EXTERNAL_COLLUSION'
+  | 'UNAUTHORIZED_TRACKER'
   | 'OTHER';
+
+export type AnomalyAlertType =
+  | 'RAPID_TAG_BURST'
+  | 'SECTOR_CLUSTER'
+  | 'INSTANT_POST_UNLOCK_TAG'
+  | 'SHARED_NETWORK_PATTERN'
+  | 'EXCESSIVE_DEVICE_RESETS'
+  | 'REVOKED_BADGE_SCAN_ATTEMPT'
+  | 'REPEATED_CODE_LOCKOUTS'
+  | 'REPEATED_DISPUTE_SPAM';
+
+export type AnomalyAlertStatus = 'OPEN' | 'REVIEWED_OK' | 'ACTION_TAKEN';
+
+export type AnomalySeverity = 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
+
+export interface AnomalyAlertDoc {
+  id: string;
+  type: AnomalyAlertType;
+  severity: AnomalySeverity;
+  status: AnomalyAlertStatus;
+  summary: string;
+  playerIds: string[];
+  playerNames: string[];
+  sectorId?: string | null;
+  softHintOnly?: boolean;
+  metadata: Record<string, unknown>;
+  reviewedBy?: string | null;
+  reviewNote?: string | null;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export type CheckpointVerificationMode = 'PIN_REQUIRED' | 'STATIC_QR_ONLY';
+export type MissedWaveActionMode = 'PREVIEW_CONFIRM' | 'AUTO_DQ';
 
 export type ComplianceStatus =
   | 'OPEN'
@@ -115,6 +152,7 @@ export interface ComplianceReportDoc {
   accusedDisplayName: string;
   hunterWasEliminatedSince: boolean;
   reason: ComplianceReason;
+  severity?: 'NORMAL' | 'CRITICAL';
   sectorId: string | null;
   note: string;
   hasOfflineProof: boolean;
@@ -134,6 +172,7 @@ export interface ComplianceReportView {
   source: ComplianceSource;
   reason: ComplianceReason;
   reasonLabel: string;
+  severity?: 'NORMAL' | 'CRITICAL';
   sectorId: string | null;
   sectorName: string | null;
   note: string;
@@ -183,6 +222,9 @@ export interface ActiveWaveSummary {
   endsAtMs: number;
   instructions: string;
   requireRotatingCode: boolean;
+  verificationMode?: CheckpointVerificationMode;
+  pinRotationSeconds?: number;
+  isRapidPulse?: boolean;
   checkedInCount: number;
   totalActiveAtStart: number;
   exposedCount: number;
@@ -216,6 +258,12 @@ export interface GameStatePublic {
   attributionMode: AttributionMode;
   showLeaderboardNames: boolean;
   postGameRevealUnlocked: boolean;
+  missedWaveActionMode?: MissedWaveActionMode;
+  autoDqAfterMissedWaves?: number;
+  campusNatRelaxedIpLimits?: boolean;
+  finalConvergenceMinutes?: number;
+  pulseIntervalMinutes?: number;
+  nextPulseAtMs?: number | null;
   announcement: GameAnnouncement | null;
   winnerPlayerId: string | null;
   winnerDisplayName: string | null;
@@ -254,7 +302,22 @@ export interface SectorDoc {
 export interface PlayerAdminDoc {
   playerId: string;
   badgeNumber: number;
+  publicCode?: string; // Permanent front-of-badge ID e.g. BLK-042
+  badgeVersion?: number;
+  revokedTokenHashes?: string[]; // SHA-256 hashes of replaced QR/backup tokens
+  badgeUnreadableNeedsReprint?: boolean;
   uid: string | null;
+  activeSessionHash?: string | null; // SHA-256 of httpOnly device session token
+  sessionIssuedAtMs?: number | null;
+  deviceResetCount?: number;
+  lastIpHash?: string | null; // Salted SHA-256 IP hash (soft collusion hint only)
+  ineligibleForTopHunter?: boolean;
+  eligibilityNote?: string | null;
+  consecutiveMissedWaves?: number;
+  waveExemptUntilWaveNumber?: number | null;
+  autoDqPending?: boolean;
+  codeLockoutCount?: number;
+  dismissedDisputeCount?: number;
   displayName: string;
   rollOrRegNo: string;
   branch: string;
@@ -304,6 +367,7 @@ export interface TargetPingInfo {
 
 export interface PlayerTargetView {
   displayName: string;
+  publicCode?: string;
   branch: string;
   year: string;
   avatarInitials: string;
@@ -335,6 +399,7 @@ export interface PlayerRecapView {
 export interface PlayerPrivateDoc {
   playerId: string;
   badgeNumber: number;
+  publicCode?: string;
   displayName: string;
   branch: string;
   year: string;
@@ -402,6 +467,9 @@ export interface WaveDoc {
   status: 'ACTIVE' | 'CLOSED';
   instructions: string;
   requireRotatingCode: boolean;
+  verificationMode?: CheckpointVerificationMode;
+  pinRotationSeconds?: number;
+  isRapidPulse?: boolean;
   requiredCheckpointsCount: number;
   checkedInPlayerIds: string[];
   exposedPlayerIds: string[];
@@ -445,6 +513,8 @@ export interface AuditLogDoc {
 export interface PrintableBadgeRecord {
   playerId: string;
   badgeNumber: number;
+  publicCode?: string;
+  badgeVersion?: number;
   displayName: string;
   rollOrRegNo: string;
   branch: string;
@@ -476,6 +546,15 @@ export interface AdminLoopNode {
 export interface AdminPlayerRow {
   playerId: string;
   badgeNumber: number;
+  publicCode?: string;
+  badgeVersion?: number;
+  badgeUnreadableNeedsReprint?: boolean;
+  deviceResetCount?: number;
+  ineligibleForTopHunter?: boolean;
+  eligibilityNote?: string | null;
+  consecutiveMissedWaves?: number;
+  waveExemptUntilWaveNumber?: number | null;
+  autoDqPending?: boolean;
   displayName: string;
   rollOrRegNo: string;
   branch: string;

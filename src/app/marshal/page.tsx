@@ -45,6 +45,8 @@ interface MarshalPlayerRow {
   lastCheckInWaveNumber: number;
   badgeStrikes?: number;
   hasActiveWarning?: boolean;
+  publicCode?: string;
+  badgeUnreadableNeedsReprint?: boolean;
 }
 
 export default function MarshalPage() {
@@ -244,6 +246,47 @@ export default function MarshalPage() {
     } catch (err) {
       const e = err as ApiFetchError;
       showToast(e.message || 'Reset failed.', 'err');
+    }
+  };
+
+  const flagBadgeUnreadable = async (p: MarshalPlayerRow) => {
+    try {
+      const res = await apiFetch<{ ok: true; message: string }>(
+        '/api/marshal/flag-unreadable',
+        {
+          method: 'POST',
+          body: JSON.stringify({ playerId: p.playerId }),
+        }
+      );
+      showToast(res.message);
+      void fetchLookup(query);
+    } catch (err) {
+      const e = err as ApiFetchError;
+      showToast(e.message || 'Failed to flag unreadable badge.', 'err');
+    }
+  };
+
+  const reissueBadge = async (p: MarshalPlayerRow) => {
+    if (
+      !window.confirm(
+        `Reissue badge for ${p.displayName} (${p.publicCode || '#' + p.badgeNumber})?\n\nOld QR & backup code will be permanently revoked.`
+      )
+    ) {
+      return;
+    }
+    try {
+      const res = await apiFetch<{ ok: true; message: string }>(
+        '/api/marshal/reissue-badge',
+        {
+          method: 'POST',
+          body: JSON.stringify({ playerId: p.playerId, reason: 'UNREADABLE_REPRINT' }),
+        }
+      );
+      showToast(res.message);
+      void fetchLookup(query);
+    } catch (err) {
+      const e = err as ApiFetchError;
+      showToast(e.message || 'Reissue failed.', 'err');
     }
   };
 
@@ -488,13 +531,18 @@ export default function MarshalPage() {
                       <div>
                         <div className="flex items-center gap-2">
                           <span className="tabular font-mono text-[10px] text-muted">
-                            #{String(p.badgeNumber).padStart(3, '0')}
+                            {p.publicCode || `BLK-${String(p.badgeNumber).padStart(3, '0')}`}
                           </span>
                           <h3 className="text-sm font-bold text-ink">{p.displayName}</h3>
                         </div>
                         <p className="mt-0.5 font-mono text-[10px] uppercase text-titanium">
                           {p.branch} • {p.year} YR • CODE: {p.joinCode}
                         </p>
+                        {p.badgeUnreadableNeedsReprint && (
+                          <p className="mt-1 font-mono text-[9px] uppercase text-amber-bright">
+                            FLAGGED: BADGE_UNREADABLE_NEEDS_REPRINT
+                          </p>
+                        )}
                       </div>
                       <div className="flex flex-col items-end gap-1">
                         <span
@@ -556,6 +604,22 @@ export default function MarshalPage() {
                           Reset Device
                         </button>
                       )}
+
+                      <button
+                        type="button"
+                        onClick={() => void flagBadgeUnreadable(p)}
+                        className="touch-target flex flex-1 items-center justify-center gap-1.5 border border-hairline bg-obsidian px-3 py-2 font-mono text-[10px] uppercase tracking-wider text-titanium hover:text-ink"
+                      >
+                        Needs Reprint
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => void reissueBadge(p)}
+                        className="touch-target flex flex-1 items-center justify-center gap-1.5 border border-crimson/50 bg-crimson/10 px-3 py-2 font-mono text-[10px] font-semibold uppercase tracking-wider text-crimson-bright"
+                      >
+                        Reissue Badge
+                      </button>
                     </div>
                   </div>
                 ))}

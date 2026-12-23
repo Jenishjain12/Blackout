@@ -1,21 +1,22 @@
-import { NextResponse } from 'next/server';
-import { verifyFirebaseUser } from '@/lib/auth';
+import { NextRequest, NextResponse } from 'next/server';
+import { verifyPlayerWithDeviceSession } from '@/lib/auth';
+import { verifySameOrigin } from '@/lib/csrf';
+import { readBoundedJson } from '@/lib/http-security';
 import { reportBadgeSchema } from '@/lib/validation';
 import { createHunterComplianceReport } from '@/lib/compliance-service';
 
-export async function POST(req: Request) {
-  const auth = await verifyFirebaseUser(req);
+export async function POST(req: NextRequest) {
+  const csrf = verifySameOrigin(req);
+  if (!csrf.ok) return csrf.response;
+
+  const auth = await verifyPlayerWithDeviceSession(req);
   if (!auth.ok) return auth.response;
 
-  let body: unknown;
-  try {
-    body = await req.json();
-  } catch {
-    return NextResponse.json({ error: 'Invalid JSON request body.' }, { status: 400 });
-  }
+  const bodyRes = await readBoundedJson(req);
+  if (!bodyRes.ok) return bodyRes.response;
 
-  // NOTE: Zod strips any spoofed `targetId` — server resolves `hunter.targetId` exclusively.
-  const parsed = reportBadgeSchema.safeParse(body);
+  // `.strict()` rejects spoofed `targetId` — server resolves `hunter.targetId` exclusively.
+  const parsed = reportBadgeSchema.safeParse(bodyRes.body);
   if (!parsed.success) {
     return NextResponse.json(
       { error: parsed.error.issues[0]?.message || 'Invalid report details.' },

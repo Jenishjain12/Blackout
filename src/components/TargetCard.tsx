@@ -75,8 +75,8 @@ export function TargetCard({
             <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.2em] text-muted">
               {isHeadStart ? 'ASSIGNED CONTRACT • LOCKED' : 'ACTIVE TARGET DOSSIER'}
             </span>
-            <span className="tabular font-mono text-[11px] text-titanium">
-              #{String(target.badgeNumber).padStart(3, '0')}
+            <span className="tabular font-mono text-[11px] font-semibold text-titanium">
+              {target.publicCode || `BLK-${String(target.badgeNumber).padStart(3, '0')}`}
             </span>
           </div>
 

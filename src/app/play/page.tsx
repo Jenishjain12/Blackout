@@ -281,8 +281,8 @@ export default function PlayPage() {
         {/* Identity Micro Header */}
         <div className="flex items-center justify-between text-[11px]">
           <div className="font-mono uppercase tracking-[0.14em] text-muted">
-            <span className="text-ink">{player.displayName}</span> • #
-            {String(player.badgeNumber).padStart(3, '0')}
+            <span className="text-ink">{player.displayName}</span> •{' '}
+            {player.publicCode || `BLK-${String(player.badgeNumber).padStart(3, '0')}`}
           </div>
           {player.isSelfPingExposed && player.status === 'ALIVE' && (
             <span className="inline-flex items-center gap-1 border border-crimson/60 bg-crimson/15 px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-crimson-bright">
@@ -416,6 +416,11 @@ export default function PlayPage() {
           phase !== 'ENDED' &&
           player.status === 'ALIVE' && (
             <>
+              {phase === 'FINALE_1V1' && (
+                <div className="border border-crimson/60 bg-crimson/10 px-3.5 py-2.5 text-center font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-crimson-bright">
+                  Active open-boundary showdown — hiding behind structures or stalling outside the taped hub forfeits the match.
+                </div>
+              )}
               <TargetCard
                 target={player.target}
                 onReportBadge={() => setReportSheetOpen(true)}
@@ -506,7 +511,7 @@ export default function PlayPage() {
 
                 {player.activeDisputeId ? (
                   <div className="mt-4 border border-amber-signal/50 bg-amber-signal/10 px-3 py-2 text-center font-mono text-[10px] uppercase tracking-wider text-amber-bright">
-                    Dispute under coordinator review
+                    Dispute queued for Event Control — live match continues without pause.
                   </div>
                 ) : (
                   canFileDispute && (
@@ -704,10 +709,10 @@ export default function PlayPage() {
                 ))}
               </ul>
               <div className="mt-4 border-t border-hairline pt-3 text-[11px] leading-relaxed text-amber-bright">
-                Wristbands must remain worn visibly on your wrist at all times. Removing, hiding, or blocking your QR/code triggers a strike and repeat violations lead to removal.
+                Both feet inside counts as safe; doorways & stairwells carry a 5m no-ambush buffer. Wristbands must stay visible. No human shields, spies, or trackers. Target&apos;s dead phone does not block a hunter&apos;s valid scan.
               </div>
               <p className="mt-2 font-mono text-[10px] uppercase tracking-wider text-muted">
-                Zero running • Zero contact • No props
+                Zero running • Zero contact • No props • Disputes never pause the game
               </p>
             </motion.div>
           </motion.div>

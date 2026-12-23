@@ -8,8 +8,11 @@ import {
   buildLeaderboard,
   computeWinners,
   formatPublicEliminationMessage,
+  isRevokedTokenMatch,
   planTagExecution,
 } from '@/lib/game-engine';
+import { detectAndPersistTagAnomalies } from '@/lib/anomaly-detector';
+import type { AnomalyAlertDoc } from '@/types/game';
 import {
   composePlayerPrivateDoc,
   gameStateRef,
@@ -34,6 +37,7 @@ export interface ExecuteAtomicTagParams {
   actorLabel: string;
   note?: string;
   idempotencyKey?: string;
+  ipHash?: string | null;
 }
 
 export type ExecuteAtomicTagResponse =
@@ -72,54 +76,70 @@ export async function executeAtomicTag(
     }
   }
 
-  const txResult = await db.runTransaction(async (tx): Promise<ExecuteAtomicTagResponse> => {
-    const gsRef = gameStateRef();
-    const gsSnap = await tx.get(gsRef);
-    if (!gsSnap.exists) {
-      return {
-        ok: false,
-        httpStatus: 409,
-        code: 'GAME_NOT_INITIALIZED',
-        message: 'Game session has not been initialized yet.',
-      };
-    }
-    const gameState = gsSnap.data() as GameStatePublic;
+  const { response: txResult, anomalyPayload: committedAnomalyPayload } = await db.runTransaction(
+    async (
+      tx
+    ): Promise<{
+      response: ExecuteAtomicTagResponse;
+      anomalyPayload: {
+        hunterId: string;
+        hunterName: string;
+        targetId: string;
+        targetName: string;
+        sectorId: string | null;
+        hunterLastIpHash?: string | null;
+        targetLastIpHash?: string | null;
+        gameStartedAtMs?: number | null;
+      } | null;
+    }> => {
+      const fail = (response: ExecuteAtomicTagResponse) => ({ response, anomalyPayload: null });
+      const gsRef = gameStateRef();
+      const gsSnap = await tx.get(gsRef);
+      if (!gsSnap.exists) {
+        return fail({
+          ok: false,
+          httpStatus: 409,
+          code: 'GAME_NOT_INITIALIZED',
+          message: 'Game session has not been initialized yet.',
+        });
+      }
+      const gameState = gsSnap.data() as GameStatePublic;
 
-    const hunterRef = db.collection('players_admin').doc(params.hunterPlayerId);
-    const hunterSnap = await tx.get(hunterRef);
-    if (!hunterSnap.exists) {
-      return {
-        ok: false,
-        httpStatus: 404,
-        code: 'HUNTER_NOT_FOUND',
-        message: 'Hunter profile not found.',
-      };
-    }
-    const hunter = hunterSnap.data() as PlayerAdminDoc;
+      const hunterRef = db.collection('players_admin').doc(params.hunterPlayerId);
+      const hunterSnap = await tx.get(hunterRef);
+      if (!hunterSnap.exists) {
+        return fail({
+          ok: false,
+          httpStatus: 404,
+          code: 'HUNTER_NOT_FOUND',
+          message: 'Hunter profile not found.',
+        });
+      }
+      const hunter = hunterSnap.data() as PlayerAdminDoc;
 
-    if (!hunter.targetId) {
-      return {
-        ok: false,
-        httpStatus: 409,
-        code: 'NO_ACTIVE_TARGET',
-        message:
-          gameState.phase === 'ENDED'
-            ? 'Target already eliminated — Round concluded.'
-            : 'No active target assigned right now.',
-      };
-    }
+      if (!hunter.targetId) {
+        return fail({
+          ok: false,
+          httpStatus: 409,
+          code: 'NO_ACTIVE_TARGET',
+          message:
+            gameState.phase === 'ENDED'
+              ? 'Target already eliminated — Round concluded.'
+              : 'No active target assigned right now.',
+        });
+      }
 
-    const targetRef = db.collection('players_admin').doc(hunter.targetId);
-    const targetSnap = await tx.get(targetRef);
-    if (!targetSnap.exists) {
-      return {
-        ok: false,
-        httpStatus: 409,
-        code: 'TARGET_NOT_FOUND',
-        message: 'Assigned target record missing. Alert a coordinator.',
-      };
-    }
-    const target = targetSnap.data() as PlayerAdminDoc;
+      const targetRef = db.collection('players_admin').doc(hunter.targetId);
+      const targetSnap = await tx.get(targetRef);
+      if (!targetSnap.exists) {
+        return fail({
+          ok: false,
+          httpStatus: 409,
+          code: 'TARGET_NOT_FOUND',
+          message: 'Assigned target record missing. Alert a coordinator.',
+        });
+      }
+      const target = targetSnap.data() as PlayerAdminDoc;
 
     // Fetch inherited target inside same transaction so we can rewire cleanly
     let inheritedTarget: PlayerAdminDoc | null = null;
@@ -149,13 +169,61 @@ export async function executeAtomicTag(
       nowMs,
     });
 
+    let anomalyPayload: {
+      hunterId: string;
+      hunterName: string;
+      targetId: string;
+      targetName: string;
+      sectorId: string | null;
+      hunterLastIpHash?: string | null;
+      targetLastIpHash?: string | null;
+      gameStartedAtMs?: number | null;
+    } | null = null;
+
     if (!plan.ok) {
+      // Check if attacker scanned a REVOKED decoy/replaced badge (on target OR any player)
+      const matchedRevoked = allPlayers.some((p) =>
+        isRevokedTokenMatch(params.tokenOrCode, p.revokedTokenHashes)
+      );
+      if (matchedRevoked) {
+        const auditRef = db.collection('audit_log').doc();
+        tx.set(auditRef, {
+          logId: auditRef.id,
+          action: 'REVOKED_BADGE_SCAN_ATTEMPT',
+          actorRole: params.actorRole,
+          actorId: params.actorId,
+          actorLabel: params.actorLabel,
+          subjectPlayerId: hunter.playerId,
+          targetPlayerId: target.playerId,
+          metadata: { method: params.method },
+          timestampMs: nowMs,
+        } satisfies AuditLogDoc);
+        const alertRef = db.collection('anomaly_alerts').doc();
+        tx.set(alertRef, {
+          id: alertRef.id,
+          type: 'REVOKED_BADGE_SCAN_ATTEMPT',
+          severity: 'CRITICAL',
+          status: 'OPEN',
+          summary: `${hunter.displayName} scanned a revoked/replaced badge token.`,
+          playerIds: [hunter.playerId, target.playerId],
+          playerNames: [hunter.displayName, target.displayName],
+          metadata: { method: params.method },
+          createdAtMs: nowMs,
+          updatedAtMs: nowMs,
+        } satisfies AnomalyAlertDoc);
+      }
+
       // Persist rate-limit / lockout counters atomically when a backup code fails
       if (plan.failedAttemptUpdate) {
+        const nextLockoutCount = plan.failedAttemptUpdate.lockedNow
+          ? (hunter.codeLockoutCount ?? 0) + 1
+          : hunter.codeLockoutCount ?? 0;
+
         tx.update(hunterRef, {
           failedCodeAttempts: plan.failedAttemptUpdate.failedCodeAttempts,
           failedCodeWindowStartMs: plan.failedAttemptUpdate.failedCodeWindowStartMs,
           codeLockoutUntilMs: plan.failedAttemptUpdate.codeLockoutUntilMs,
+          codeLockoutCount: nextLockoutCount,
           updatedAtMs: nowMs,
         });
         if (hunter.uid) {
@@ -168,6 +236,21 @@ export async function executeAtomicTag(
             },
             { merge: true }
           );
+        }
+        if (plan.failedAttemptUpdate.lockedNow && nextLockoutCount >= 2) {
+          const alertRef = db.collection('anomaly_alerts').doc();
+          tx.set(alertRef, {
+            id: alertRef.id,
+            type: 'REPEATED_CODE_LOCKOUTS',
+            severity: 'HIGH',
+            status: 'OPEN',
+            summary: `${hunter.displayName} triggered backup-code lockout ${nextLockoutCount} times (brute-force risk).`,
+            playerIds: [hunter.playerId],
+            playerNames: [hunter.displayName],
+            metadata: { lockoutCount: nextLockoutCount },
+            createdAtMs: nowMs,
+            updatedAtMs: nowMs,
+          } satisfies AnomalyAlertDoc);
         }
         const auditRef = db.collection('audit_log').doc();
         const auditDoc: AuditLogDoc = {
@@ -183,20 +266,32 @@ export async function executeAtomicTag(
           metadata: {
             attempts: plan.failedAttemptUpdate.failedCodeAttempts,
             lockedNow: plan.failedAttemptUpdate.lockedNow,
+            lockoutCount: nextLockoutCount,
           },
           timestampMs: nowMs,
         };
         tx.set(auditRef, auditDoc);
       }
 
-      return {
+      return fail({
         ok: false,
         httpStatus: plan.httpStatus,
         code: plan.code,
         message: plan.message,
         retryAfterSeconds: plan.retryAfterSeconds,
-      };
+      });
     }
+
+    anomalyPayload = {
+      hunterId: hunter.playerId,
+      hunterName: hunter.displayName,
+      targetId: target.playerId,
+      targetName: target.displayName,
+      sectorId: params.sectorId ?? target.lastSectorId ?? null,
+      hunterLastIpHash: params.ipHash ?? hunter.lastIpHash ?? null,
+      targetLastIpHash: target.lastIpHash ?? null,
+      gameStartedAtMs: gameState.gameStartedAtMs ?? null,
+    };
 
     const effectiveSectorId =
       params.sectorId && sectorMap.has(params.sectorId)
@@ -435,12 +530,17 @@ export async function executeAtomicTag(
     if (params.idempotencyKey) {
       tx.set(db.collection('rate_limits').doc(`idem_${params.idempotencyKey}`), {
         ...response,
+        expiresAtMs: nowMs + 10 * 60 * 1000,
         createdAtMs: nowMs,
       });
     }
 
-    return response;
+    return { response, anomalyPayload };
   });
+
+  if (txResult.ok && committedAnomalyPayload) {
+    await detectAndPersistTagAnomalies({ ...committedAnomalyPayload, nowMs });
+  }
 
   return txResult;
 }

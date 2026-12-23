@@ -1,20 +1,21 @@
-import { NextResponse } from 'next/server';
-import { verifyFirebaseUser } from '@/lib/auth';
+import { NextResponse, type NextRequest } from 'next/server';
+import { verifyPlayerWithDeviceSession } from '@/lib/auth';
+import { verifySameOrigin } from '@/lib/csrf';
+import { readBoundedJson } from '@/lib/http-security';
 import { acknowledgeWarningSchema } from '@/lib/validation';
 import { acknowledgeComplianceWarning } from '@/lib/compliance-service';
 
-export async function POST(req: Request) {
-  const auth = await verifyFirebaseUser(req);
+export async function POST(req: NextRequest) {
+  const csrf = verifySameOrigin(req);
+  if (!csrf.ok) return csrf.response;
+
+  const auth = await verifyPlayerWithDeviceSession(req);
   if (!auth.ok) return auth.response;
 
-  let body: unknown;
-  try {
-    body = await req.json();
-  } catch {
-    return NextResponse.json({ error: 'Invalid JSON request body.' }, { status: 400 });
-  }
+  const bodyRes = await readBoundedJson(req);
+  if (!bodyRes.ok) return bodyRes.response;
 
-  const parsed = acknowledgeWarningSchema.safeParse(body);
+  const parsed = acknowledgeWarningSchema.safeParse(bodyRes.body);
   if (!parsed.success) {
     return NextResponse.json(
       { error: parsed.error.issues[0]?.message || 'Confirmation required.' },

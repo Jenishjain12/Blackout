@@ -1,9 +1,12 @@
 import { NextResponse } from 'next/server';
 import { getAdminDb } from '@/lib/firebase-admin';
 import { verifyAdminAuth } from '@/lib/auth';
+import { verifySameOrigin } from '@/lib/csrf';
+import { isDemoModeAllowed } from '@/lib/env';
 import { DEMO_PERSONAS } from '@/lib/constants';
 import {
   buildClosedLoop,
+  formatPublicCode,
   generateBackupCode,
   generateJoinCode,
   generateQrToken,
@@ -23,8 +26,18 @@ import type { PlayerAdminDoc } from '@/types/game';
  * assigns them to outdoor sectors, builds a verified closed Hamiltonian loop, and starts OPEN_HUNT.
  */
 export async function POST(req: Request) {
+  const csrf = verifySameOrigin(req);
+  if (!csrf.ok) return csrf.response;
+
   const auth = await verifyAdminAuth(req);
   if (!auth.ok) return auth.response;
+
+  if (!isDemoModeAllowed()) {
+    return NextResponse.json(
+      { error: 'Demo mode is disabled in production (ALLOW_DEMO_MODE=false).' },
+      { status: 403 }
+    );
+  }
 
   const db = getAdminDb();
   const nowMs = Date.now();
@@ -64,6 +77,13 @@ export async function POST(req: Request) {
       createdPlayers.push({
         playerId: ref.id,
         badgeNumber: startBadge + i,
+        publicCode: formatPublicCode(startBadge + i),
+        badgeVersion: 1,
+        revokedTokenHashes: [],
+        deviceResetCount: 0,
+        ineligibleForTopHunter: false,
+        consecutiveMissedWaves: 0,
+        autoDqPending: false,
         uid: null,
         displayName: persona.displayName,
         rollOrRegNo: persona.rollOrRegNo,

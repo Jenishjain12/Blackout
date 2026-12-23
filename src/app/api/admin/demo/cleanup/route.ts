@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server';
 import { getAdminDb } from '@/lib/firebase-admin';
 import { verifyAdminAuth } from '@/lib/auth';
+import { verifySameOrigin } from '@/lib/csrf';
+import { isDemoModeAllowed } from '@/lib/env';
 import { DEFAULT_SECTORS } from '@/lib/constants';
 import {
   addPublicEvent,
@@ -13,8 +15,18 @@ import type { PlayerAdminDoc } from '@/types/game';
  * Cleanly wipes ONLY `isDemo: true` players without touching any real participant registrations.
  */
 export async function POST(req: Request) {
+  const csrf = verifySameOrigin(req);
+  if (!csrf.ok) return csrf.response;
+
   const auth = await verifyAdminAuth(req);
   if (!auth.ok) return auth.response;
+
+  if (!isDemoModeAllowed()) {
+    return NextResponse.json(
+      { error: 'Demo mode is disabled in production (ALLOW_DEMO_MODE=false).' },
+      { status: 403 }
+    );
+  }
 
   const db = getAdminDb();
   const nowMs = Date.now();
@@ -42,6 +54,12 @@ export async function POST(req: Request) {
       .get();
     for (const r of demoReportsSnap.docs) {
       batch.delete(r.ref);
+    }
+
+    // Clear demo anomaly alerts if no real alive players remain
+    const demoAlertsSnap = await db.collection('anomaly_alerts').limit(200).get();
+    for (const a of demoAlertsSnap.docs) {
+      batch.delete(a.ref);
     }
 
     // Restore default sector statuses if no real players are alive

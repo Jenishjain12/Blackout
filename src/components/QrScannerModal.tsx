@@ -105,11 +105,14 @@ export function QrScannerView({
       if (!hostEl) return;
 
       try {
-        const { Html5Qrcode } = await import('html5-qrcode');
+        const { Html5Qrcode, Html5QrcodeSupportedFormats } = await import('html5-qrcode');
         if (cancelled) return;
 
+        // Headless camera-only Html5Qrcode (zero file-picker/gallery upload UI!)
         const instance = new Html5Qrcode(containerId, {
           verbose: false,
+          formatsToSupport: [Html5QrcodeSupportedFormats.QR_CODE],
+          useBarCodeDetectorIfSupported: true,
         }) as unknown as ScannerInstance & {
           start: (
             cameraIdOrConfig: MediaTrackConstraints,
@@ -279,6 +282,9 @@ export function QrScannerView({
 
       <p className="text-center font-mono text-[11px] uppercase tracking-wider text-muted">
         {helperText}
+      </p>
+      <p className="text-center font-mono text-[10px] text-amber-bright/90">
+        Live badge scan within arm&apos;s reach only — scanning off another screen is a disqualifiable offense.
       </p>
     </div>
   );

@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { getAdminDb } from '@/lib/firebase-admin';
 import { verifyMarshalOrAdminAuth } from '@/lib/auth';
+import { verifySameOrigin } from '@/lib/csrf';
 import { marshalCheckInSchema } from '@/lib/validation';
 import {
   recomputeAndUpdatePublicState,
@@ -10,6 +11,9 @@ import {
 import type { PlayerAdminDoc } from '@/types/game';
 
 export async function POST(req: NextRequest) {
+  const csrf = verifySameOrigin(req);
+  if (!csrf.ok) return csrf.response;
+
   const auth = await verifyMarshalOrAdminAuth(req);
   if (!auth.ok) return auth.response;
 

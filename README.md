@@ -115,3 +115,22 @@ npm run build
 - **Anti-DevTools privacy:** `players_private/{uid}` is strictly scoped to `request.auth.uid == uid` and **never** contains `hunterId`, `qrToken`, or `backupCode`. `public_events` never stores raw hunter names while `attributionMode` is `ANONYMIZED` or `DELAYED`.
 - **Brute-force protection:** 4-digit backup codes are salted SHA-256 hashed, verified via `crypto.timingSafeEqual`, and rate-limited (5 wrong tries in 2 minutes → 3-minute HTTP 429 lockout).
 - **Typed QR prefixes:** `BLK:CLAIM:`, `BLK:TAG:`, and `BLK:CHK:` prevent cross-scan confusion with clear error guidance.
+
+---
+
+## 7. Pre-Fest Security & Print Checklist
+
+1. **Generate strong production secrets (`openssl rand -hex 32`):**
+   - Set `SESSION_SIGNING_SECRET`, `CHECKPOINT_HMAC_SECRET`, `RATE_LIMIT_SALT`, and `BACKUP_CODE_SALT` in Vercel Environment Variables (server fails closed in production if missing/weak).
+2. **Deploy hardened Firestore Rules & Indexes:**
+   - Publish [firestore.rules](file:///Users/jenishjain/Event%20Blackout/firestore.rules) and [firestore.indexes.json](file:///Users/jenishjain/Event%20Blackout/firestore.indexes.json) (`compliance_reports`, `anomaly_alerts`, and `rate_limits` are explicitly closed to clients).
+3. **Lock down Demo Mode once real check-in starts:**
+   - Set `ALLOW_DEMO_MODE="false"` in Vercel and redeploy.
+4. **Campus Wi-Fi NAT Toggle:**
+   - If many players share SKIT Wi-Fi NAT during check-in, enable `CAMPUS_NAT_RELAXED_IP_LIMITS="true"` (or toggle in `/admin` → **Anomalies**).
+5. **Matte Badge Printing:**
+   - Print A4 sheets on **matte cardstock** (or matte laminate) — never glossy tape over the QR box. QRs use `errorCorrectionLevel: 'H'` and `margin: 4`. Print the **A4 Rules Poster** from `/admin` → **Print Studio**.
+6. **Live Checkpoint Kiosk Stations (Optional):**
+   - Sign a spare tablet/phone into `/marshal` or `/admin`, open `/kiosk/[checkpointId]` from **Print Studio → Checkpoint Posters**, and keep it plugged in under shade. Rotating HMAC QR + 4-char PIN auto-refresh every 5 minutes (1 grace window).
+7. **Optional Firebase App Check Rollout:**
+   - Register reCAPTCHA v3 in Firebase Console → App Check, set `NEXT_PUBLIC_RECAPTCHA_SITE_KEY`, monitor in **Monitor** mode first, then flip `ENABLE_APP_CHECK="true"` and `NEXT_PUBLIC_ENABLE_APP_CHECK="true"`.

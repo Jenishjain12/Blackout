@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import QRCode from 'qrcode';
 import { Printer } from 'lucide-react';
+import { QR_PRINT_OPTIONS } from '@/lib/qr-utils';
 import type { CheckpointDoc } from '@/types/game';
 
 interface CheckpointPosterItem extends CheckpointDoc {
@@ -34,10 +35,8 @@ export function PrintableCheckpoints({
       const out: RenderedPoster[] = [];
       for (const c of checkpoints) {
         const qrDataUrl = await QRCode.toDataURL(c.qrPayload, {
-          width: 600,
-          margin: 2,
-          errorCorrectionLevel: 'H',
-          color: { dark: '#09090B', light: '#FFFFFF' },
+          ...QR_PRINT_OPTIONS,
+          width: 640,
         });
         out.push({ ...c, qrDataUrl });
       }

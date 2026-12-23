@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { getAdminDb } from '@/lib/firebase-admin';
 import { verifyAdminAuth } from '@/lib/auth';
 import { buildCheckpointQrPayload, buildClaimQrPayload, buildTagQrPayload } from '@/lib/qr-utils';
+import { formatPublicCode } from '@/lib/game-engine';
 import { ensureDefaultSectorsAndCheckpoints } from '@/lib/server-game';
 import type { CheckpointDoc, PlayerAdminDoc, PrintableBadgeRecord } from '@/types/game';
 
@@ -26,6 +27,8 @@ export async function GET(req: Request) {
     return {
       playerId: p.playerId,
       badgeNumber: p.badgeNumber,
+      publicCode: p.publicCode || formatPublicCode(p.badgeNumber),
+      badgeVersion: p.badgeVersion ?? 1,
       displayName: p.displayName,
       rollOrRegNo: p.rollOrRegNo,
       branch: p.branch,

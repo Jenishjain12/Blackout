@@ -1,6 +1,13 @@
 import { NextResponse } from 'next/server';
 import { MARSHAL_COOKIE_NAME } from '@/lib/constants';
 import { parseMarshalPins, signMarshalSession, verifyMarshalToken } from '@/lib/auth';
+import { verifySameOrigin } from '@/lib/csrf';
+import { readBoundedJson } from '@/lib/http-security';
+import {
+  checkFirestoreRateLimit,
+  hashClientIp,
+  rateLimit429Response,
+} from '@/lib/rate-limit';
 import { timingSafeEqualStr } from '@/lib/game-engine';
 import { marshalAuthSchema } from '@/lib/validation';
 import { writeAuditLog } from '@/lib/server-game';
@@ -19,23 +26,39 @@ export async function GET() {
   });
 }
 
-export async function DELETE() {
+export async function DELETE(req: Request) {
+  const csrf = verifySameOrigin(req);
+  if (!csrf.ok) return csrf.response;
+
   const res = NextResponse.json({ ok: true });
   res.cookies.delete(MARSHAL_COOKIE_NAME);
   return res;
 }
 
 export async function POST(req: Request) {
-  let body: unknown;
-  try {
-    body = await req.json();
-  } catch {
-    return NextResponse.json({ error: 'Invalid JSON body.' }, { status: 400 });
-  }
+  const csrf = verifySameOrigin(req);
+  if (!csrf.ok) return csrf.response;
 
-  const parsed = marshalAuthSchema.safeParse(body);
+  const bodyRes = await readBoundedJson(req);
+  if (!bodyRes.ok) return bodyRes.response;
+
+  const parsed = marshalAuthSchema.safeParse(bodyRes.body);
   if (!parsed.success) {
     return NextResponse.json({ error: 'Enter a valid Marshal PIN.' }, { status: 400 });
+  }
+
+  const ipHash = hashClientIp(req);
+  const rate = await checkFirestoreRateLimit({
+    routeKey: 'marshal_auth_ip',
+    identity: ipHash,
+    limit: 5,
+    windowMs: 10 * 60 * 1000,
+  });
+  if (!rate.allowed) {
+    return rateLimit429Response(
+      `Too many Marshal PIN attempts. Retry in ${rate.retryAfterSeconds}s.`,
+      rate.retryAfterSeconds
+    );
   }
 
   const pinMap = parseMarshalPins();
@@ -74,7 +97,7 @@ export async function POST(req: Request) {
     actorRole: 'MARSHAL',
     actorId: matchedId,
     actorLabel: `Marshal ${matchedId}`,
-    metadata: {},
+    metadata: { ipHash },
   }).catch(() => undefined);
 
   const res = NextResponse.json({ ok: true, marshalId: matchedId });
@@ -83,7 +106,7 @@ export async function POST(req: Request) {
     sameSite: 'lax',
     secure: process.env.NODE_ENV === 'production',
     path: '/',
-    maxAge: 12 * 60 * 60,
+    maxAge: 6 * 60 * 60, // 6h shift TTL
   });
   return res;
 }

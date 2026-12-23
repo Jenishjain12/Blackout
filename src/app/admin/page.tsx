@@ -36,8 +36,10 @@ import {
 import { PhaseBadge } from '@/components/PhaseBadge';
 import { LoopGraphAdmin } from '@/components/LoopGraphAdmin';
 import { ComplianceQueueAdmin } from '@/components/ComplianceQueueAdmin';
+import { AnomalyQueueAdmin } from '@/components/AnomalyQueueAdmin';
 import { PrintableBadges } from '@/components/PrintableBadges';
 import { PrintableCheckpoints } from '@/components/PrintableCheckpoints';
+import { PrintableRulesPoster } from '@/components/PrintableRulesPoster';
 import { useAuthUser } from '@/hooks/useRealtimeGame';
 import { useServerClock } from '@/hooks/useServerClock';
 import { apiFetch, getIdTokenOrNull, type ApiFetchError } from '@/lib/api-client';
@@ -64,6 +66,7 @@ type AdminTab =
   | 'PLAYERS'
   | 'WAVES'
   | 'COMPLIANCE'
+  | 'ANOMALIES'
   | 'DISPUTES'
   | 'PRINT'
   | 'DEMO';
@@ -76,6 +79,7 @@ interface AdminOverviewResponse {
   loopNodes: AdminLoopNode[];
   disputes: DisputeDoc[];
   openComplianceCount?: number;
+  openAnomaliesCount?: number;
   waves: WaveDoc[];
   checkpoints: CheckpointDoc[];
   auditLogs: AuditLogDoc[];
@@ -95,6 +99,7 @@ export default function AdminPage() {
   const [tab, setTab] = useState<AdminTab>('OVERVIEW');
   const [data, setData] = useState<AdminOverviewResponse | null>(null);
   const [openComplianceCount, setOpenComplianceCount] = useState(0);
+  const [openAnomaliesCount, setOpenAnomaliesCount] = useState(0);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
@@ -107,6 +112,7 @@ export default function AdminPage() {
   const [announceLevel, setAnnounceLevel] = useState<AnnouncementLevel>('INFO');
   const [waveDuration, setWaveDuration] = useState(12);
   const [waveRequirePin, setWaveRequirePin] = useState(false);
+  const [waveRotationSec, setWaveRotationSec] = useState(300);
   const [safeZonesDraft, setSafeZonesDraft] = useState('');
   const [sectorsDraft, setSectorsDraft] = useState<SectorDoc[]>([]);
 
@@ -120,8 +126,9 @@ export default function AdminPage() {
   const [lateRoll, setLateRoll] = useState('');
 
   // Print Studio state
-  const [printMode, setPrintMode] = useState<'BADGES' | 'POSTERS'>('BADGES');
+  const [printMode, setPrintMode] = useState<'BADGES' | 'POSTERS' | 'RULES'>('BADGES');
   const [badgesData, setBadgesData] = useState<PrintableBadgeRecord[]>([]);
+  const [singleReprintId, setSingleReprintId] = useState<string | null>(null);
   const [postersData, setPostersData] = useState<ExportCheckpoint[]>([]);
   const [printLoaded, setPrintLoaded] = useState(false);
 
@@ -144,6 +151,7 @@ export default function AdminPage() {
       });
       setData(res);
       setOpenComplianceCount(res.openComplianceCount ?? 0);
+      setOpenAnomaliesCount(res.openAnomaliesCount ?? 0);
       setSectorsDraft(res.sectors);
       setSafeZonesDraft(res.gameState.safeZones.join('\n'));
     } catch (err) {
@@ -540,6 +548,11 @@ export default function AdminPage() {
                 id: 'COMPLIANCE',
                 label: `Compliance${openComplianceCount > 0 ? ` (${openComplianceCount})` : ''}`,
                 icon: ShieldAlert,
+              },
+              {
+                id: 'ANOMALIES',
+                label: `Anomalies${openAnomaliesCount > 0 ? ` (${openAnomaliesCount})` : ''}`,
+                icon: AlertTriangle,
               },
               { id: 'DISPUTES', label: `Disputes (${openDisputesCount})`, icon: Flag },
               { id: 'PRINT', label: 'Print Studio', icon: Printer },
@@ -1037,7 +1050,7 @@ export default function AdminPage() {
                     {filteredPlayers.map((p) => (
                       <tr key={p.playerId} className="hover:bg-carbon/60">
                         <td className="tabular px-4 py-2.5 font-mono text-muted">
-                          {String(p.badgeNumber).padStart(3, '0')}
+                          {p.publicCode || `BLK-${String(p.badgeNumber).padStart(3, '0')}`}
                         </td>
                         <td className="px-4 py-2.5 font-medium text-ink">
                           {p.displayName}
@@ -1113,6 +1126,36 @@ export default function AdminPage() {
                                 Reset Phone
                               </button>
                             )}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void runAction(
+                                  'Reissue Badge',
+                                  async () => {
+                                    const res = await apiFetch<{
+                                      badge: PrintableBadgeRecord;
+                                      message: string;
+                                    }>(`/api/admin/players/${p.playerId}/reissue-badge`, {
+                                      method: 'POST',
+                                      requireAuth: true,
+                                      body: JSON.stringify({ reason: 'LOST' }),
+                                    });
+                                    setBadgesData((prev) => [
+                                      res.badge,
+                                      ...prev.filter((b) => b.playerId !== res.badge.playerId),
+                                    ]);
+                                    setSingleReprintId(res.badge.playerId);
+                                    setPrintMode('BADGES');
+                                    setTab('PRINT');
+                                    return { message: res.message };
+                                  },
+                                  `Reissue badge for ${p.displayName}? Old QR & backup code will be permanently revoked.`
+                                )
+                              }
+                              className="border border-hairline-active px-2 py-1 font-mono text-[9px] uppercase text-ink hover:border-amber-signal hover:text-amber-bright"
+                            >
+                              Reissue
+                            </button>
                             {p.status !== 'DISQUALIFIED' && (
                               <button
                                 type="button"
@@ -1174,10 +1217,21 @@ export default function AdminPage() {
                     checked={waveRequirePin}
                     onChange={(e) => setWaveRequirePin(e.target.checked)}
                   />
-                  Require 4-char anti-photo rotating PIN
+                  PIN_REQUIRED (uncheck = STATIC_QR_ONLY, lower anti-share protection)
+                </label>
+                <label className="flex items-center gap-1.5 font-mono text-[10px] uppercase text-muted">
+                  Rotate (s):
+                  <input
+                    type="number"
+                    min={0}
+                    max={900}
+                    value={waveRotationSec}
+                    onChange={(e) => setWaveRotationSec(Number(e.target.value))}
+                    className="w-16 border border-hairline-active bg-obsidian px-2 py-1 text-xs text-ink"
+                  />
                 </label>
 
-                <div className="ml-auto flex gap-2">
+                <div className="ml-auto flex flex-wrap gap-2">
                   <button
                     type="button"
                     disabled={busy || gs.activeWave?.status === 'ACTIVE'}
@@ -1189,6 +1243,8 @@ export default function AdminPage() {
                           body: JSON.stringify({
                             durationMinutes: waveDuration,
                             requireRotatingCode: waveRequirePin,
+                            verificationMode: waveRequirePin ? 'PIN_REQUIRED' : 'STATIC_QR_ONLY',
+                            pinRotationSeconds: waveRequirePin ? waveRotationSec : 0,
                           }),
                         })
                       )
@@ -1196,6 +1252,28 @@ export default function AdminPage() {
                     className="bg-amber-signal px-4 py-2 font-mono text-[11px] font-bold uppercase tracking-wider text-obsidian disabled:opacity-40"
                   >
                     Trigger Blackout Wave
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy || gs.activeWave?.status === 'ACTIVE'}
+                    onClick={() =>
+                      void runAction('Rapid Pulse', () =>
+                        apiFetch('/api/admin/waves/trigger', {
+                          method: 'POST',
+                          requireAuth: true,
+                          body: JSON.stringify({
+                            durationMinutes: 3,
+                            verificationMode: 'STATIC_QR_ONLY',
+                            pinRotationSeconds: 0,
+                            isRapidPulse: true,
+                            instructions: 'RAPID CONVERGENCE PULSE — 3 minutes to scan an open-hub checkpoint!',
+                          }),
+                        })
+                      )
+                    }
+                    className="border border-amber-signal bg-amber-signal/15 px-3 py-2 font-mono text-[10px] font-bold uppercase tracking-wider text-amber-bright disabled:opacity-40"
+                  >
+                    Rapid Pulse (3m)
                   </button>
                   <button
                     type="button"
@@ -1353,6 +1431,130 @@ export default function AdminPage() {
           />
         )}
 
+        {/* ================= TAB 5B: ANOMALY ALERTS & HARDENING ================= */}
+        {tab === 'ANOMALIES' && (
+          <div className="flex flex-col gap-5">
+            {data && data.players.some((p) => p.autoDqPending) && (
+              <div className="border border-amber-signal bg-amber-signal/10 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <p className="font-mono text-xs font-bold uppercase tracking-wider text-amber-bright">
+                    {data.players.filter((p) => p.autoDqPending).length} player(s) missed 2 consecutive waves
+                  </p>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      const ids = data.players.filter((p) => p.autoDqPending).map((p) => p.playerId);
+                      void runAction(
+                        'Bulk DQ Pending',
+                        () =>
+                          apiFetch('/api/admin/waves/bulk-dq-pending', {
+                            method: 'POST',
+                            requireAuth: true,
+                            body: JSON.stringify({ playerIds: ids }),
+                          }),
+                        `Disqualify ${ids.length} player(s) who missed consecutive waves and bridge loop (0 tag pts)?`
+                      );
+                    }}
+                    className="bg-crimson px-3.5 py-1.5 font-mono text-[10px] font-bold uppercase tracking-wider text-ink"
+                  >
+                    DQ All Pending & Bridge
+                  </button>
+                </div>
+                <div className="mt-3 flex flex-wrap gap-2">
+                  {data.players
+                    .filter((p) => p.autoDqPending)
+                    .map((p) => (
+                      <button
+                        key={p.playerId}
+                        type="button"
+                        onClick={() =>
+                          void runAction('Grant Exemption', () =>
+                            apiFetch('/api/admin/waves/exempt', {
+                              method: 'POST',
+                              requireAuth: true,
+                              body: JSON.stringify({
+                                playerId: p.playerId,
+                                exemptUntilWaveNumber: (gs?.activeWave?.waveNumber ?? 1) + 1,
+                              }),
+                            })
+                          )
+                        }
+                        className="border border-emerald-signal/60 bg-obsidian px-2.5 py-1 font-mono text-[10px] text-emerald-bright hover:bg-emerald-signal hover:text-obsidian"
+                      >
+                        Exempt {p.displayName}
+                      </button>
+                    ))}
+                </div>
+              </div>
+            )}
+
+            <AnomalyQueueAdmin
+              onCountsChange={setOpenAnomaliesCount}
+              onActionDone={(msg, kind) => {
+                showToast(msg, kind);
+                void fetchOverview();
+              }}
+            />
+
+            {/* Maintenance & Security Toggles */}
+            <div className="flex flex-wrap items-center gap-2 border border-hairline bg-graphite p-4">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() =>
+                  void runAction('Purge Rate Limits', () =>
+                    apiFetch('/api/admin/rate-limits/purge', {
+                      method: 'POST',
+                      requireAuth: true,
+                    })
+                  )
+                }
+                className="border border-hairline-active bg-carbon px-3.5 py-2 font-mono text-[10px] uppercase tracking-wider text-ink hover:border-ink"
+              >
+                Purge Expired Rate-Limit Windows
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() =>
+                  void runAction('Toggle NAT Limits', () =>
+                    apiFetch('/api/admin/settings', {
+                      method: 'POST',
+                      requireAuth: true,
+                      body: JSON.stringify({
+                        campusNatRelaxedIpLimits: !gs?.campusNatRelaxedIpLimits,
+                      }),
+                    })
+                  )
+                }
+                className="border border-hairline-active bg-carbon px-3.5 py-2 font-mono text-[10px] uppercase tracking-wider text-titanium hover:text-ink"
+              >
+                Campus Wi-Fi NAT Mode: {gs?.campusNatRelaxedIpLimits ? 'RELAXED' : 'STRICT'}
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() =>
+                  void runAction('Toggle Missed Wave Mode', () =>
+                    apiFetch('/api/admin/settings', {
+                      method: 'POST',
+                      requireAuth: true,
+                      body: JSON.stringify({
+                        missedWaveActionMode:
+                          gs?.missedWaveActionMode === 'AUTO_DQ' ? 'PREVIEW_CONFIRM' : 'AUTO_DQ',
+                      }),
+                    })
+                  )
+                }
+                className="border border-hairline-active bg-carbon px-3.5 py-2 font-mono text-[10px] uppercase tracking-wider text-titanium hover:text-ink"
+              >
+                2-Wave Action: {gs?.missedWaveActionMode ?? 'PREVIEW_CONFIRM'}
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* ================= TAB 6: DISPUTES & AUDIT LOG ================= */}
         {tab === 'DISPUTES' && data && (
           <div className="flex flex-col gap-5">
@@ -1473,7 +1675,10 @@ export default function AdminPage() {
             <div className="no-print flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={() => setPrintMode('BADGES')}
+                onClick={() => {
+                  setSingleReprintId(null);
+                  setPrintMode('BADGES');
+                }}
                 className={cn(
                   'border px-4 py-2 font-mono text-xs font-semibold uppercase tracking-wider',
                   printMode === 'BADGES'
@@ -1497,6 +1702,18 @@ export default function AdminPage() {
               </button>
               <button
                 type="button"
+                onClick={() => setPrintMode('RULES')}
+                className={cn(
+                  'border px-4 py-2 font-mono text-xs font-semibold uppercase tracking-wider',
+                  printMode === 'RULES'
+                    ? 'border-ink bg-ink text-obsidian'
+                    : 'border-hairline bg-graphite text-titanium'
+                )}
+              >
+                Rules Poster (A4)
+              </button>
+              <button
+                type="button"
                 onClick={() => void loadPrintAssets()}
                 className="ml-auto border border-hairline-active bg-carbon px-3 py-2 font-mono text-[10px] uppercase tracking-wider text-titanium hover:text-ink"
               >
@@ -1506,12 +1723,39 @@ export default function AdminPage() {
             </div>
 
             {printMode === 'BADGES' ? (
-              <PrintableBadges badges={badgesData} />
-            ) : (
-              <PrintableCheckpoints
-                checkpoints={postersData}
-                showRotatingPin={Boolean(gs?.activeWave?.requireRotatingCode)}
+              <PrintableBadges
+                badges={
+                  singleReprintId
+                    ? badgesData.filter((b) => b.playerId === singleReprintId)
+                    : badgesData
+                }
               />
+            ) : printMode === 'POSTERS' ? (
+              <div className="flex flex-col gap-4">
+                {postersData.length > 0 && (
+                  <div className="no-print flex flex-wrap gap-2 border border-hairline bg-graphite p-3">
+                    <span className="self-center font-mono text-[10px] uppercase tracking-wider text-muted">
+                      Launch Live Rotating Kiosk:
+                    </span>
+                    {postersData.map((p) => (
+                      <Link
+                        key={p.checkpointId}
+                        href={`/kiosk/${p.checkpointId}`}
+                        target="_blank"
+                        className="border border-amber-signal/50 bg-obsidian px-2.5 py-1 font-mono text-[10px] text-amber-bright hover:bg-amber-signal hover:text-obsidian"
+                      >
+                        {p.sectorName} ↗
+                      </Link>
+                    ))}
+                  </div>
+                )}
+                <PrintableCheckpoints
+                  checkpoints={postersData}
+                  showRotatingPin={Boolean(gs?.activeWave?.requireRotatingCode)}
+                />
+              </div>
+            ) : (
+              <PrintableRulesPoster />
             )}
           </div>
         )}

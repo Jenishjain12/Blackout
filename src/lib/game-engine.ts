@@ -23,8 +23,11 @@ import {
   COMPLIANCE_DEFAULT_WARNING_MESSAGES,
   COMPLIANCE_MAX_REPORTS_PER_GAME,
   COMPLIANCE_REASON_LABELS,
+  DEFAULT_AUTO_DQ_MISSED_WAVES,
+  GENERIC_BADGE_ERROR_MESSAGE,
   TAG_ALLOWED_PHASES,
 } from '@/lib/constants';
+import { getBackupCodeSaltStrict } from '@/lib/env';
 
 const JOIN_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // Excludes 0/O/1/I
 
@@ -63,8 +66,32 @@ export function generateRotatingWaveCode(): string {
   return code;
 }
 
+export function formatPublicCode(badgeNumber: number): string {
+  return `BLK-${String(Math.max(1, badgeNumber)).padStart(3, '0')}`;
+}
+
+export function hashRevokedToken(token: string, salt = getBackupCodeSalt()): string {
+  return crypto
+    .createHash('sha256')
+    .update(`revoked:${salt}:${token.trim()}`)
+    .digest('hex');
+}
+
+export function isRevokedTokenMatch(
+  candidate: string,
+  revokedHashes: readonly string[] | undefined,
+  salt = getBackupCodeSalt()
+): boolean {
+  if (!revokedHashes || revokedHashes.length === 0) return false;
+  const hashed = hashRevokedToken(candidate, salt);
+  for (const h of revokedHashes) {
+    if (timingSafeEqualStr(hashed, h)) return true;
+  }
+  return false;
+}
+
 export function getBackupCodeSalt(): string {
-  return process.env.BACKUP_CODE_SALT || 'blackout-pravah-2027-default-salt-change-me';
+  return getBackupCodeSaltStrict();
 }
 
 export function hashBackupCode(code: string, salt = getBackupCodeSalt()): string {
@@ -390,13 +417,14 @@ export function planTagExecution(input: TagPlanInput): TagPlanResult {
   if (!verified) {
     if (method === 'CODE') {
       const update = recordFailedCodeAttempt(hunter, nowMs);
+      // Anti-enumeration: identical generic message regardless of whether code exists on another player
       return {
         ok: false,
         httpStatus: update.lockedNow ? 429 : 400,
-        code: update.lockedNow ? 'CODE_LOCKED_OUT' : 'INVALID_TARGET_CODE',
+        code: update.lockedNow ? 'CODE_LOCKED_OUT' : 'INVALID_BADGE',
         message: update.lockedNow
           ? `Too many invalid codes. Locked out for ${update.retryAfterSeconds}s.`
-          : `Invalid target code — verify you entered your assigned target's 4-digit code (${update.remainingAttempts} tries left).`,
+          : GENERIC_BADGE_ERROR_MESSAGE,
         failedAttemptUpdate: update,
         retryAfterSeconds: update.lockedNow ? update.retryAfterSeconds : undefined,
       };
@@ -404,8 +432,8 @@ export function planTagExecution(input: TagPlanInput): TagPlanResult {
     return {
       ok: false,
       httpStatus: 400,
-      code: 'INVALID_TARGET_QR',
-      message: 'Invalid target code — verify you scanned your assigned target.',
+      code: 'INVALID_BADGE',
+      message: GENERIC_BADGE_ERROR_MESSAGE,
     };
   }
 
@@ -653,6 +681,56 @@ export function planDisputeRevert(input: {
 /**
  * Determines which ALIVE players missed a Blackout Wave check-in deadline.
  */
+export function planWaveCloseEscalation(input: {
+  alivePlayers: ReadonlyArray<
+    Pick<
+      PlayerAdminDoc,
+      'playerId' | 'lastSectorId' | 'consecutiveMissedWaves' | 'waveExemptUntilWaveNumber'
+    >
+  >;
+  checkedInPlayerIds: ReadonlySet<string>;
+  waveNumber: number;
+  autoDqAfterMissedWaves?: number;
+}): {
+  exemptIds: string[];
+  checkedInIds: string[];
+  exposeOnly: Array<{ playerId: string; lastSectorId: string | null; consecutiveMissedWaves: number }>;
+  escalateDq: Array<{ playerId: string; lastSectorId: string | null; consecutiveMissedWaves: number }>;
+} {
+  const threshold = input.autoDqAfterMissedWaves ?? DEFAULT_AUTO_DQ_MISSED_WAVES;
+  const exemptIds: string[] = [];
+  const checkedInIds: string[] = [];
+  const exposeOnly: Array<{ playerId: string; lastSectorId: string | null; consecutiveMissedWaves: number }> = [];
+  const escalateDq: Array<{ playerId: string; lastSectorId: string | null; consecutiveMissedWaves: number }> = [];
+
+  for (const p of input.alivePlayers) {
+    if (input.checkedInPlayerIds.has(p.playerId)) {
+      checkedInIds.push(p.playerId);
+      continue;
+    }
+    if (p.waveExemptUntilWaveNumber && p.waveExemptUntilWaveNumber >= input.waveNumber) {
+      exemptIds.push(p.playerId);
+      continue;
+    }
+    const nextMissed = (p.consecutiveMissedWaves ?? 0) + 1;
+    if (threshold > 0 && nextMissed >= threshold) {
+      escalateDq.push({
+        playerId: p.playerId,
+        lastSectorId: p.lastSectorId ?? null,
+        consecutiveMissedWaves: nextMissed,
+      });
+    } else {
+      exposeOnly.push({
+        playerId: p.playerId,
+        lastSectorId: p.lastSectorId ?? null,
+        consecutiveMissedWaves: nextMissed,
+      });
+    }
+  }
+
+  return { exemptIds, checkedInIds, exposeOnly, escalateDq };
+}
+
 export function planWaveClose(
   alivePlayers: ReadonlyArray<Pick<PlayerAdminDoc, 'playerId' | 'lastSectorId'>>,
   checkedInPlayerIds: ReadonlySet<string>
@@ -681,7 +759,10 @@ export interface WinnersResult {
  */
 export function computeWinners(
   players: ReadonlyArray<
-    Pick<PlayerAdminDoc, 'playerId' | 'displayName' | 'status' | 'tagsCount' | 'lastTagAtMs'>
+    Pick<
+      PlayerAdminDoc,
+      'playerId' | 'displayName' | 'status' | 'tagsCount' | 'lastTagAtMs' | 'ineligibleForTopHunter'
+    >
   >
 ): WinnersResult {
   const alive = players.filter((p) => p.status === 'ALIVE');
@@ -699,13 +780,15 @@ export function computeWinners(
     champion = sortedSurvivors[0];
   }
 
+  // Exclude players flagged `ineligibleForTopHunter` from the Top Hunter award
+  const topHunterCandidates = players.filter((p) => !p.ineligibleForTopHunter);
   let maxTags = 0;
-  for (const p of players) {
+  for (const p of topHunterCandidates) {
     if (p.tagsCount > maxTags) maxTags = p.tagsCount;
   }
 
   const topHunters =
-    maxTags > 0 ? players.filter((p) => p.tagsCount === maxTags) : [];
+    maxTags > 0 ? topHunterCandidates.filter((p) => p.tagsCount === maxTags) : [];
 
   return {
     winnerPlayerId: champion?.playerId ?? null,

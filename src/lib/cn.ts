@@ -46,8 +46,15 @@ export function formatTimeIST(timestampMs: number): string {
   }
 }
 
+/**
+ * Escapes CSV fields AND neutralizes spreadsheet formula injection (CWE-1236)
+ * by prefixing values starting with =, +, -, @, \t, or \r with a single quote.
+ */
 export function csvEscape(value: unknown): string {
-  const str = String(value ?? '');
+  let str = String(value ?? '');
+  if (/^[=+\-@\t\r]/.test(str)) {
+    str = `'${str}`;
+  }
   if (/[",\n\r]/.test(str)) {
     return `"${str.replace(/"/g, '""')}"`;
   }

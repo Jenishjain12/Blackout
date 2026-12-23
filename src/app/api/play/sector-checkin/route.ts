@@ -1,22 +1,23 @@
-import { NextResponse } from 'next/server';
+import { NextResponse, type NextRequest } from 'next/server';
 import { getAdminDb } from '@/lib/firebase-admin';
-import { verifyFirebaseUser } from '@/lib/auth';
+import { verifyPlayerWithDeviceSession } from '@/lib/auth';
+import { verifySameOrigin } from '@/lib/csrf';
+import { readBoundedJson } from '@/lib/http-security';
 import { sectorCheckInSchema } from '@/lib/validation';
 import { getSectorMap } from '@/lib/server-game';
 import type { PlayerAdminDoc } from '@/types/game';
 
-export async function POST(req: Request) {
-  const auth = await verifyFirebaseUser(req);
+export async function POST(req: NextRequest) {
+  const csrf = verifySameOrigin(req);
+  if (!csrf.ok) return csrf.response;
+
+  const auth = await verifyPlayerWithDeviceSession(req);
   if (!auth.ok) return auth.response;
 
-  let body: unknown;
-  try {
-    body = await req.json();
-  } catch {
-    return NextResponse.json({ error: 'Invalid JSON body.' }, { status: 400 });
-  }
+  const bodyRes = await readBoundedJson(req);
+  if (!bodyRes.ok) return bodyRes.response;
 
-  const parsed = sectorCheckInSchema.safeParse(body);
+  const parsed = sectorCheckInSchema.safeParse(bodyRes.body);
   if (!parsed.success) {
     return NextResponse.json({ error: 'Select a valid campus sector.' }, { status: 400 });
   }

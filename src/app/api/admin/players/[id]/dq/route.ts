@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { getAdminDb } from '@/lib/firebase-admin';
 import { verifyAdminAuth } from '@/lib/auth';
+import { verifySameOrigin } from '@/lib/csrf';
 import { adminDqSchema } from '@/lib/validation';
 import {
   buildLeaderboard,
@@ -20,6 +21,9 @@ export async function POST(
   req: Request,
   context: { params: Promise<{ id: string }> }
 ) {
+  const csrf = verifySameOrigin(req);
+  if (!csrf.ok) return csrf.response;
+
   const auth = await verifyAdminAuth(req);
   if (!auth.ok) return auth.response;
 

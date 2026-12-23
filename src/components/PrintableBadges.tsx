@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import QRCode from 'qrcode';
 import { Printer } from 'lucide-react';
+import { QR_PRINT_OPTIONS } from '@/lib/qr-utils';
 import type { PrintableBadgeRecord } from '@/types/game';
 
 interface RenderedBadge extends PrintableBadgeRecord {
@@ -32,15 +33,12 @@ export function PrintableBadges({ badges }: PrintableBadgesProps) {
       for (const b of badges) {
         const [claimQrDataUrl, tagQrDataUrl] = await Promise.all([
           QRCode.toDataURL(b.claimQrPayload, {
-            width: 240,
-            margin: 1,
-            color: { dark: '#09090B', light: '#FFFFFF' },
+            ...QR_PRINT_OPTIONS,
+            width: 260,
           }),
           QRCode.toDataURL(b.tagQrPayload, {
-            width: 280,
-            margin: 1,
-            errorCorrectionLevel: 'M',
-            color: { dark: '#09090B', light: '#FFFFFF' },
+            ...QR_PRINT_OPTIONS,
+            width: 320,
           }),
         ]);
         out.push({ ...b, claimQrDataUrl, tagQrDataUrl });
@@ -117,7 +115,10 @@ export function PrintableBadges({ badges }: PrintableBadgesProps) {
                     <div>
                       <div className="flex items-center justify-between text-[8px] font-mono font-bold uppercase tracking-[0.16em]">
                         <span>BLACKOUT • 2027</span>
-                        <span>#{String(badge.badgeNumber).padStart(3, '0')}</span>
+                        <span>
+                          {badge.publicCode || `BLK-${String(badge.badgeNumber).padStart(3, '0')}`}
+                          {(badge.badgeVersion ?? 1) > 1 ? ` v${badge.badgeVersion}` : ''}
+                        </span>
                       </div>
                       <h4 className="mt-2 text-sm font-bold leading-tight text-black">
                         {badge.displayName}
@@ -179,6 +180,9 @@ export function PrintableBadges({ badges }: PrintableBadgesProps) {
                 </div>
               ))}
             </div>
+            <p className="mt-2 border-t border-black/20 pt-1 text-center font-mono text-[7px] text-black/65">
+              Print on matte cardstock or use matte lamination — avoid glossy tape over the QR box. If a badge becomes unreadable, request a free Marshal reprint immediately.
+            </p>
           </div>
         ))}
       </div>

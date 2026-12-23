@@ -255,6 +255,11 @@ export function ComplianceQueueAdmin({
                     <span className="border border-hairline bg-obsidian px-2 py-0.5 text-ink">
                       {r.reasonLabel}
                     </span>
+                    {(r.severity === 'CRITICAL' || r.reason === 'UNAUTHORIZED_TRACKER') && (
+                      <span className="border border-crimson bg-crimson px-2 py-0.5 font-bold text-ink animate-pulse">
+                        CRITICAL
+                      </span>
+                    )}
                     {targetAlreadyOut && !isResolved && (
                       <span className="border border-hairline-active bg-carbon px-2 py-0.5 text-titanium">
                         TARGET ALREADY OUT

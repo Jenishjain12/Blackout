@@ -3,6 +3,7 @@ import { getAdminDb } from '@/lib/firebase-admin';
 import { verifyMarshalOrAdminAuth } from '@/lib/auth';
 import { parseQrPayload } from '@/lib/qr-utils';
 import { getSectorMap } from '@/lib/server-game';
+import { formatPublicCode } from '@/lib/game-engine';
 import type { PlayerAdminDoc } from '@/types/game';
 
 /**
@@ -48,6 +49,8 @@ export async function GET(req: NextRequest) {
     const sanitized = matches.map((p) => ({
       playerId: p.playerId,
       badgeNumber: p.badgeNumber,
+      publicCode: p.publicCode || formatPublicCode(p.badgeNumber),
+      badgeUnreadableNeedsReprint: Boolean(p.badgeUnreadableNeedsReprint),
       displayName: p.displayName,
       branch: p.branch,
       year: p.year,

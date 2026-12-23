@@ -1,7 +1,10 @@
 import { NextResponse } from 'next/server';
 import { getAdminDb } from '@/lib/firebase-admin';
 import { verifyAdminAuth } from '@/lib/auth';
+import { verifySameOrigin } from '@/lib/csrf';
+import { readBoundedJson } from '@/lib/http-security';
 import { adminTriggerWaveSchema } from '@/lib/validation';
+import { DEFAULT_PIN_ROTATION_SECONDS } from '@/lib/constants';
 import { generateRotatingWaveCode } from '@/lib/game-engine';
 import {
   addPublicEvent,
@@ -13,17 +16,16 @@ import {
 import type { CheckpointDoc, PlayerAdminDoc, WaveCheckpointSnapshot, WaveDoc } from '@/types/game';
 
 export async function POST(req: Request) {
+  const csrf = verifySameOrigin(req);
+  if (!csrf.ok) return csrf.response;
+
   const auth = await verifyAdminAuth(req);
   if (!auth.ok) return auth.response;
 
-  let body: unknown = {};
-  try {
-    body = await req.json();
-  } catch {
-    body = {};
-  }
+  const bodyRes = await readBoundedJson(req);
+  if (!bodyRes.ok) return bodyRes.response;
 
-  const parsed = adminTriggerWaveSchema.safeParse(body);
+  const parsed = adminTriggerWaveSchema.safeParse(bodyRes.body);
   if (!parsed.success) {
     return NextResponse.json(
       { error: parsed.error.issues[0]?.message || 'Invalid wave configuration.' },
@@ -76,6 +78,17 @@ export async function POST(req: Request) {
       });
     }
 
+    const verificationMode =
+      parsed.data.verificationMode ??
+      (parsed.data.requireRotatingCode ? 'PIN_REQUIRED' : 'STATIC_QR_ONLY');
+    const pinRotationSeconds =
+      parsed.data.pinRotationSeconds !== undefined
+        ? parsed.data.pinRotationSeconds
+        : verificationMode === 'PIN_REQUIRED'
+          ? DEFAULT_PIN_ROTATION_SECONDS
+          : 0;
+    const isRapidPulse = Boolean(parsed.data.isRapidPulse);
+
     const waveRef = db.collection('waves').doc();
     const waveDoc: WaveDoc = {
       waveId: waveRef.id,
@@ -85,7 +98,10 @@ export async function POST(req: Request) {
       closedAtMs: null,
       status: 'ACTIVE',
       instructions,
-      requireRotatingCode: parsed.data.requireRotatingCode,
+      requireRotatingCode: verificationMode === 'PIN_REQUIRED',
+      verificationMode,
+      pinRotationSeconds,
+      isRapidPulse,
       requiredCheckpointsCount: 1,
       checkedInPlayerIds: [],
       exposedPlayerIds: [],
@@ -105,11 +121,17 @@ export async function POST(req: Request) {
           startedAtMs: nowMs,
           endsAtMs,
           instructions,
-          requireRotatingCode: parsed.data.requireRotatingCode,
+          requireRotatingCode: verificationMode === 'PIN_REQUIRED',
+          verificationMode,
+          pinRotationSeconds,
+          isRapidPulse,
           checkedInCount: 0,
           totalActiveAtStart,
           exposedCount: 0,
         },
+        ...(isRapidPulse && state.pulseIntervalMinutes
+          ? { nextPulseAtMs: nowMs + state.pulseIntervalMinutes * 60 * 1000 }
+          : {}),
         serverTimeMs: nowMs,
         updatedAtMs: nowMs,
       },

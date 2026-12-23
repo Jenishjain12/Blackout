@@ -1,23 +1,30 @@
-import { NextResponse } from 'next/server';
-import { getAdminDb } from '@/lib/firebase-admin';
-import { verifyFirebaseUser } from '@/lib/auth';
+import { NextResponse, type NextRequest } from 'next/server';
+import { verifyPlayerWithDeviceSession } from '@/lib/auth';
+import { verifySameOrigin } from '@/lib/csrf';
+import { readBoundedJson } from '@/lib/http-security';
+import {
+  checkFirestoreRateLimit,
+  hashClientIp,
+  rateLimit429Response,
+} from '@/lib/rate-limit';
 import { tagRequestSchema } from '@/lib/validation';
 import { describeWrongQrError, parseQrPayload } from '@/lib/qr-utils';
 import { executeAtomicTag } from '@/lib/tag-transaction';
-import type { PlayerAdminDoc } from '@/types/game';
+import { isCampusNatRelaxedEnv, redactForLog } from '@/lib/env';
+import { getOrInitGameState } from '@/lib/server-game';
 
-export async function POST(req: Request) {
-  const auth = await verifyFirebaseUser(req);
+export async function POST(req: NextRequest) {
+  const csrf = verifySameOrigin(req);
+  if (!csrf.ok) return csrf.response;
+
+  // Validates BOTH Firebase Auth ID token AND httpOnly device session cookie
+  const auth = await verifyPlayerWithDeviceSession(req);
   if (!auth.ok) return auth.response;
 
-  let body: unknown;
-  try {
-    body = await req.json();
-  } catch {
-    return NextResponse.json({ error: 'Invalid JSON request body.' }, { status: 400 });
-  }
+  const bodyRes = await readBoundedJson(req);
+  if (!bodyRes.ok) return bodyRes.response;
 
-  const parsed = tagRequestSchema.safeParse(body);
+  const parsed = tagRequestSchema.safeParse(bodyRes.body);
   if (!parsed.success) {
     return NextResponse.json(
       { error: parsed.error.issues[0]?.message || 'Invalid tag payload.' },
@@ -26,54 +33,69 @@ export async function POST(req: Request) {
   }
 
   let tokenOrCode = parsed.data.tokenOrCode.trim();
-
   if (parsed.data.method === 'QR') {
     const qr = parseQrPayload(tokenOrCode);
     if (qr.kind !== 'TAG') {
       return NextResponse.json(
-        {
-          error: describeWrongQrError('TAG', qr.kind),
-          code: 'WRONG_QR_TYPE',
-        },
+        { error: describeWrongQrError('TAG', qr.kind), code: 'WRONG_QR_TYPE' },
         { status: 400 }
       );
     }
     tokenOrCode = qr.token;
-  } else {
-    if (!/^\d{4}$/.test(tokenOrCode)) {
-      return NextResponse.json(
-        { error: 'Enter the exact 4-digit backup code from inside your target’s badge flap.' },
-        { status: 400 }
-      );
-    }
-  }
-
-  const db = getAdminDb();
-  const hunterSnap = await db
-    .collection('players_admin')
-    .where('uid', '==', auth.user.uid)
-    .limit(1)
-    .get();
-
-  if (hunterSnap.empty) {
+  } else if (!/^\d{4}$/.test(tokenOrCode)) {
     return NextResponse.json(
-      { error: 'Player badge not linked to this device.' },
-      { status: 404 }
+      { error: 'Enter the exact 4-digit backup code from inside your target’s badge flap.' },
+      { status: 400 }
     );
   }
 
-  const hunter = hunterSnap.docs[0].data() as PlayerAdminDoc;
+  const ipHash = hashClientIp(req);
+  const nowMs = Date.now();
+  const gs = await getOrInitGameState();
+  const relaxedIp = Boolean(gs.campusNatRelaxedIpLimits || isCampusNatRelaxedEnv());
+
+  // Firestore-persisted rate limits
+  const [uidLimit, ipLimit] = await Promise.all([
+    checkFirestoreRateLimit({
+      routeKey: 'play_tag_uid',
+      identity: auth.user.uid,
+      limit: 10,
+      windowMs: 60 * 1000,
+      nowMs,
+    }),
+    checkFirestoreRateLimit({
+      routeKey: 'play_tag_ip',
+      identity: ipHash,
+      limit: relaxedIp ? 120 : 60,
+      windowMs: 60 * 1000,
+      nowMs,
+    }),
+  ]);
+
+  if (!uidLimit.allowed) {
+    return rateLimit429Response(
+      `Slow down — retry in ${uidLimit.retryAfterSeconds}s.`,
+      uidLimit.retryAfterSeconds
+    );
+  }
+  if (!ipLimit.allowed) {
+    return rateLimit429Response(
+      `Network rate limit reached — retry in ${ipLimit.retryAfterSeconds}s.`,
+      ipLimit.retryAfterSeconds
+    );
+  }
 
   try {
     const result = await executeAtomicTag({
-      hunterPlayerId: hunter.playerId,
+      hunterPlayerId: auth.player.playerId,
       method: parsed.data.method,
       tokenOrCode,
       sectorId: parsed.data.sectorId ?? null,
       actorRole: 'PLAYER',
       actorId: auth.user.uid,
-      actorLabel: hunter.displayName,
+      actorLabel: auth.player.displayName,
       idempotencyKey: parsed.data.idempotencyKey,
+      ipHash,
     });
 
     if (!result.ok) {
@@ -83,13 +105,18 @@ export async function POST(req: Request) {
           code: result.code,
           retryAfterSeconds: result.retryAfterSeconds,
         },
-        { status: result.httpStatus }
+        {
+          status: result.httpStatus,
+          headers: result.retryAfterSeconds
+            ? { 'Retry-After': String(result.retryAfterSeconds) }
+            : undefined,
+        }
       );
     }
 
     return NextResponse.json(result);
   } catch (err) {
-    console.error('[api/play/tag]', err);
+    console.error('[api/play/tag]', redactForLog(err));
     return NextResponse.json(
       { error: 'Failed to process elimination transaction. Please retry.' },
       { status: 500 }

@@ -270,35 +270,35 @@ export default function EntryPage() {
                 Badge verified for <strong className="text-ink">{claimedName}</strong>. Acknowledge all campus safety directives to unlock your HUD:
               </p>
 
-              <ul className="mt-4 space-y-2.5 border border-hairline bg-obsidian p-4 text-xs leading-relaxed text-ink">
+              <ul className="mt-4 space-y-2 border border-hairline bg-obsidian p-4 text-[11px] leading-relaxed text-ink">
                 <li className="flex items-start gap-2.5">
                   <span className="font-mono text-crimson-bright">01</span>
                   <span>
-                    <strong>Zero running or physical contact.</strong> Walk at normal pace. Tags are strictly silent QR scans or 4-digit code entries within arm&apos;s reach.
+                    <strong>Wristband & flap:</strong> Wear snugly on your wrist at all times; keep QR/code tucked inside the flap. Removing, covering, or damaging it triggers strikes and DQ.
                   </span>
                 </li>
                 <li className="flex items-start gap-2.5">
                   <span className="font-mono text-crimson-bright">02</span>
                   <span>
-                    <strong>No toy props, markers, or fake weapons.</strong> Keep your lanyard visible; fold your secret QR flap inward.
+                    <strong>No props, contact, or running:</strong> Walk only; zero grabbing, cornering, blocking doorways, or toy weapons.
                   </span>
                 </li>
                 <li className="flex items-start gap-2.5">
                   <span className="font-mono text-crimson-bright">03</span>
                   <span>
-                    <strong>Respect permanent Safe Zones.</strong> Classrooms, labs, Gyandan Library, washrooms, medical room, and admin blocks are strictly off-limits.
+                    <strong>No human shields, spies, or trackers:</strong> Friends cannot block your badge; bystanders cannot scout. AirTags/GPS trackers earn instant DQ.
                   </span>
                 </li>
                 <li className="flex items-start gap-2.5">
                   <span className="font-mono text-crimson-bright">04</span>
                   <span>
-                    <strong>Sportsmanship & fair play.</strong> Safe Zone violations trigger immediate disqualification and dispute revert.
+                    <strong>Safe Zones & 5m buffer:</strong> Classrooms, labs, Gyandan Library, washrooms, and admin blocks stay safe (both feet inside; 5m no-ambush buffer at doorways).
                   </span>
                 </li>
                 <li className="flex items-start gap-2.5">
                   <span className="font-mono text-crimson-bright">05</span>
                   <span>
-                    <strong>Badge visibility.</strong> Wristbands must remain worn visibly on your wrist at all times. Removing, hiding, or blocking your QR/code triggers a strike and repeat violations lead to removal.
+                    <strong>Waves, dead phones & fair play:</strong> Missing 2 consecutive Blackout Waves risks DQ. Target dead battery does not block a hunter scan. Disputes never pause the whole game.
                   </span>
                 </li>
               </ul>

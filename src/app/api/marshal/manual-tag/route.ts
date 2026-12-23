@@ -1,10 +1,14 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { verifyMarshalOrAdminAuth } from '@/lib/auth';
+import { verifySameOrigin } from '@/lib/csrf';
 import { marshalManualTagSchema } from '@/lib/validation';
 import { parseQrPayload } from '@/lib/qr-utils';
 import { executeAtomicTag } from '@/lib/tag-transaction';
 
 export async function POST(req: NextRequest) {
+  const csrf = verifySameOrigin(req);
+  if (!csrf.ok) return csrf.response;
+
   const auth = await verifyMarshalOrAdminAuth(req);
   if (!auth.ok) return auth.response;
 

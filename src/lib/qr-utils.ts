@@ -1,14 +1,19 @@
 // ==============================================================================
 // BLACKOUT QR PAYLOAD CODEC
 // Strictly prefixes QR types so scanning the wrong sticker returns a clear message.
+// Supports static poster QR (`BLK:CHK:{token}`) AND rotating kiosk QR
+// (`BLK:CHK:{checkpointId}:{bucket}:{truncatedHmac}`).
 // ==============================================================================
 
-export type QrKind = 'CLAIM' | 'TAG' | 'CHECKPOINT' | 'UNKNOWN';
+export type QrKind = 'CLAIM' | 'TAG' | 'CHECKPOINT' | 'CHECKPOINT_ROTATING' | 'UNKNOWN';
 
 export interface ParsedQrPayload {
   kind: QrKind;
   token: string;
   raw: string;
+  checkpointId?: string;
+  bucket?: number;
+  hmac?: string;
 }
 
 export const QR_PREFIX_CLAIM = 'BLK:CLAIM:';
@@ -46,14 +51,25 @@ export function parseQrPayload(rawInput: string): ParsedQrPayload {
     };
   }
   if (upper.startsWith(QR_PREFIX_CHECKPOINT)) {
+    const rest = raw.slice(QR_PREFIX_CHECKPOINT.length).trim();
+    const parts = rest.split(':');
+    if (parts.length === 3 && /^\d+$/.test(parts[1])) {
+      return {
+        kind: 'CHECKPOINT_ROTATING',
+        token: rest,
+        raw,
+        checkpointId: parts[0],
+        bucket: Number(parts[1]),
+        hmac: parts[2].toUpperCase(),
+      };
+    }
     return {
       kind: 'CHECKPOINT',
-      token: raw.slice(QR_PREFIX_CHECKPOINT.length).trim(),
+      token: rest,
       raw,
     };
   }
 
-  // Handle URL-encoded checkpoint links e.g. https://.../play?chk=TOKEN
   try {
     if (raw.startsWith('http://') || raw.startsWith('https://')) {
       const url = new URL(raw);
@@ -73,9 +89,14 @@ export function parseQrPayload(rawInput: string): ParsedQrPayload {
   return { kind: 'UNKNOWN', token: raw, raw };
 }
 
-export function describeWrongQrError(expected: Exclude<QrKind, 'UNKNOWN'>, actual: QrKind): string {
-  if (actual === expected) return '';
-  if (actual === 'CHECKPOINT') {
+export function describeWrongQrError(
+  expected: 'CLAIM' | 'TAG' | 'CHECKPOINT',
+  actual: QrKind
+): string {
+  if (actual === expected || (expected === 'CHECKPOINT' && actual === 'CHECKPOINT_ROTATING')) {
+    return '';
+  }
+  if (actual === 'CHECKPOINT' || actual === 'CHECKPOINT_ROTATING') {
     return "That's an outdoor Checkpoint QR — open CHECK-IN to scan it during a Blackout Wave.";
   }
   if (actual === 'CLAIM') {
@@ -88,3 +109,9 @@ export function describeWrongQrError(expected: Exclude<QrKind, 'UNKNOWN'>, actua
   }
   return 'Unrecognized QR code. Ensure you are scanning an official BLACKOUT Pravah 2027 code.';
 }
+
+export const QR_PRINT_OPTIONS = {
+  errorCorrectionLevel: 'H' as const,
+  margin: 4,
+  color: { dark: '#000000', light: '#FFFFFF' },
+};

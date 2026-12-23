@@ -29,6 +29,9 @@ export const COMPLIANCE_REASON_LABELS: Record<ComplianceReason, string> = {
   QR_COVERED_OR_HIDDEN: 'QR / Code Covered',
   REFUSED_SCAN: 'Refused Scan',
   BADGE_TAMPERED: 'Badge Tampered',
+  BLOCKING_OR_SHIELD: 'Human Shield / Blocking',
+  EXTERNAL_COLLUSION: 'External Collusion / Spies',
+  UNAUTHORIZED_TRACKER: 'Unauthorized Tracker (Critical)',
   OTHER: 'Other Compliance Issue',
 };
 
@@ -41,9 +44,22 @@ export const COMPLIANCE_DEFAULT_WARNING_MESSAGES: Record<ComplianceReason, strin
     'When cleanly approached outside a Safe Zone, you must allow verification of your badge without blocking or arguing.',
   BADGE_TAMPERED:
     'Your badge must remain intact and scannable. Report accidental damage immediately to a Marshal desk.',
+  BLOCKING_OR_SHIELD:
+    'Friends may not form human walls, lock arms, or pin opponents to block a fair scan.',
+  EXTERNAL_COLLUSION:
+    'Unregistered bystanders may not scout, relay locations, or share screenshots of players or checkpoints.',
+  UNAUTHORIZED_TRACKER:
+    'AirTags, Bluetooth/GPS trackers, and searching personal bags are strictly prohibited and carry instant disqualification.',
   OTHER:
     'Follow all BLACKOUT badge visibility and fair-play rules. A repeat confirmed violation may lead to disqualification.',
 };
+
+export const DEFAULT_PIN_ROTATION_SECONDS = 300; // 5 minutes
+export const DEFAULT_AUTO_DQ_MISSED_WAVES = 2;
+export const DEVICE_SESSION_COOKIE_NAME = 'blackout_device_session';
+export const GENERIC_BADGE_ERROR_MESSAGE =
+  'Invalid or inactive badge — verify your assigned target or ask a Marshal if this badge looks replaced.';
+export const GENERIC_CLAIM_ERROR_MESSAGE = 'Invalid or already claimed code.';
 
 export const COMPLIANCE_REMINDER_BROADCAST =
   'Event Control: Keep wristbands visible on your wrist at all times. Violations carry strikes and removal.';

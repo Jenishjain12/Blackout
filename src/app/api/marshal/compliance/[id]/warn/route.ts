@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { verifyMarshalOrAdminAuth } from '@/lib/auth';
+import { verifySameOrigin } from '@/lib/csrf';
 import { marshalComplianceWarnSchema } from '@/lib/validation';
 import { issueComplianceWarning } from '@/lib/compliance-service';
 
@@ -7,6 +8,9 @@ export async function POST(
   req: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
+  const csrf = verifySameOrigin(req);
+  if (!csrf.ok) return csrf.response;
+
   const auth = await verifyMarshalOrAdminAuth(req);
   if (!auth.ok) return auth.response;
 

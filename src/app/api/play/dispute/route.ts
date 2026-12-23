@@ -1,23 +1,28 @@
-import { NextResponse } from 'next/server';
+import { NextResponse, type NextRequest } from 'next/server';
 import { getAdminDb } from '@/lib/firebase-admin';
-import { verifyFirebaseUser } from '@/lib/auth';
+import { verifyPlayerWithDeviceSession } from '@/lib/auth';
+import { verifySameOrigin } from '@/lib/csrf';
+import { readBoundedJson } from '@/lib/http-security';
 import { disputeRequestSchema } from '@/lib/validation';
 import { DISPUTE_WINDOW_MS } from '@/lib/constants';
 import { getSectorMap, writeAuditLog } from '@/lib/server-game';
-import type { AuditLogDoc, DisputeDoc, PlayerAdminDoc } from '@/types/game';
+import { redactForLog } from '@/lib/env';
+import type { AuditLogDoc, DisputeDoc } from '@/types/game';
 
-export async function POST(req: Request) {
-  const auth = await verifyFirebaseUser(req);
+/**
+ * Non-blocking dispute filing — NEVER sets `game_state/current.phase = 'PAUSED'`.
+ */
+export async function POST(req: NextRequest) {
+  const csrf = verifySameOrigin(req);
+  if (!csrf.ok) return csrf.response;
+
+  const auth = await verifyPlayerWithDeviceSession(req);
   if (!auth.ok) return auth.response;
 
-  let body: unknown;
-  try {
-    body = await req.json();
-  } catch {
-    return NextResponse.json({ error: 'Invalid JSON body.' }, { status: 400 });
-  }
+  const bodyRes = await readBoundedJson(req);
+  if (!bodyRes.ok) return bodyRes.response;
 
-  const parsed = disputeRequestSchema.safeParse(body);
+  const parsed = disputeRequestSchema.safeParse(bodyRes.body);
   if (!parsed.success) {
     return NextResponse.json(
       { error: parsed.error.issues[0]?.message || 'Invalid dispute details.' },
@@ -27,20 +32,10 @@ export async function POST(req: Request) {
 
   const db = getAdminDb();
   const uid = auth.user.uid;
+  const player = auth.player;
   const nowMs = Date.now();
 
   try {
-    const snap = await db
-      .collection('players_admin')
-      .where('uid', '==', uid)
-      .limit(1)
-      .get();
-
-    if (snap.empty) {
-      return NextResponse.json({ error: 'Player profile not found.' }, { status: 404 });
-    }
-
-    const player = snap.docs[0].data() as PlayerAdminDoc;
     if (player.status !== 'ELIMINATED' || !player.eliminatedAtMs || !player.eliminatedById) {
       return NextResponse.json(
         { error: 'Disputes can only be filed immediately after an elimination.' },
@@ -55,21 +50,20 @@ export async function POST(req: Request) {
       );
     }
 
-    // Prevent duplicate open disputes for the same elimination event
+    // Strict limit: max 1 dispute per eliminationEventId
     const existing = await db
       .collection('disputes')
+      .where('eliminationEventId', '==', player.eliminationEventId || '')
       .where('reporterPlayerId', '==', player.playerId)
-      .where('status', '==', 'OPEN')
       .limit(1)
       .get();
     if (!existing.empty) {
       return NextResponse.json(
-        { error: 'You already have an open dispute under coordinator review.' },
+        { error: 'A dispute has already been queued for this elimination.' },
         { status: 409 }
       );
     }
 
-    // Look up inheritedTargetId from the audit log entry for this elimination
     let inheritedTargetId: string | null = null;
     if (player.eliminationEventId) {
       const logSnap = await db
@@ -129,20 +123,16 @@ export async function POST(req: Request) {
       metadata: {
         disputeId: dispute.disputeId,
         reason: parsed.data.reason,
-        note: parsed.data.note,
       },
     });
 
     return NextResponse.json({
       ok: true,
       disputeId: dispute.disputeId,
-      message: 'Dispute logged. Coordinators and marshals have been alerted.',
+      message: 'Dispute queued for Event Control — live match continues without pause.',
     });
   } catch (err) {
-    console.error('[api/play/dispute]', err);
-    return NextResponse.json(
-      { error: 'Unable to file dispute right now.' },
-      { status: 500 }
-    );
+    console.error('[api/play/dispute]', redactForLog(err));
+    return NextResponse.json({ error: 'Unable to file dispute right now.' }, { status: 500 });
   }
 }

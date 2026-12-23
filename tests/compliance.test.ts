@@ -136,16 +136,14 @@ describe('Badge Compliance & Tamper Reporting rules', () => {
     }
   });
 
-  it('strips any spoofed targetId so the server exclusively resolves hunter.targetId', () => {
-    const parsed = reportBadgeSchema.parse({
+  it('rejects any spoofed targetId via Zod .strict() so attackers cannot mass-assign fields', () => {
+    const res = reportBadgeSchema.safeParse({
       reason: 'WRISTBAND_REMOVED',
       targetId: 'spoofed-victim-999',
       note: 'Saw wristband in pocket',
       hasOfflineProof: true,
-    }) as Record<string, unknown>;
-
-    expect(parsed.reason).toBe('WRISTBAND_REMOVED');
-    expect('targetId' in parsed).toBe(false);
+    });
+    expect(res.success).toBe(false);
   });
 
   it('ensures players_private warning payload contains ZERO reporter identity or raw report note', () => {

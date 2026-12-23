@@ -1,8 +1,11 @@
 import { NextResponse } from 'next/server';
 import { getAdminDb } from '@/lib/firebase-admin';
 import { verifyAdminAuth } from '@/lib/auth';
+import { verifySameOrigin } from '@/lib/csrf';
+import { readBoundedJson } from '@/lib/http-security';
 import { adminImportPlayersSchema } from '@/lib/validation';
 import {
+  formatPublicCode,
   generateBackupCode,
   generateJoinCode,
   generateQrToken,
@@ -16,17 +19,16 @@ import {
 import type { PlayerAdminDoc } from '@/types/game';
 
 export async function POST(req: Request) {
+  const csrf = verifySameOrigin(req);
+  if (!csrf.ok) return csrf.response;
+
   const auth = await verifyAdminAuth(req);
   if (!auth.ok) return auth.response;
 
-  let body: unknown;
-  try {
-    body = await req.json();
-  } catch {
-    return NextResponse.json({ error: 'Invalid JSON body.' }, { status: 400 });
-  }
+  const bodyRes = await readBoundedJson(req, 256 * 1024);
+  if (!bodyRes.ok) return bodyRes.response;
 
-  const parsed = adminImportPlayersSchema.safeParse(body);
+  const parsed = adminImportPlayersSchema.safeParse(bodyRes.body);
   if (!parsed.success) {
     return NextResponse.json(
       { error: parsed.error.issues[0]?.message || 'Invalid player import data.' },
@@ -60,9 +62,17 @@ export async function POST(req: Request) {
       existingBackupCodes.add(backupCode);
 
       const ref = db.collection('players_admin').doc();
+      const badgeNumber = nextBadgeNumber++;
       const doc: PlayerAdminDoc = {
         playerId: ref.id,
-        badgeNumber: nextBadgeNumber++,
+        badgeNumber,
+        publicCode: formatPublicCode(badgeNumber),
+        badgeVersion: 1,
+        revokedTokenHashes: [],
+        deviceResetCount: 0,
+        ineligibleForTopHunter: false,
+        consecutiveMissedWaves: 0,
+        autoDqPending: false,
         uid: null,
         displayName: entry.displayName,
         rollOrRegNo: entry.rollOrRegNo || '',

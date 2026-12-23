@@ -2,6 +2,8 @@ import crypto from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { getAdminDb } from '@/lib/firebase-admin';
 import { verifyAdminAuth } from '@/lib/auth';
+import { verifySameOrigin } from '@/lib/csrf';
+import { isDemoModeAllowed } from '@/lib/env';
 import { adminDemoSimulateSchema } from '@/lib/validation';
 import { executeAtomicTag } from '@/lib/tag-transaction';
 import { generateRotatingWaveCode, planWaveClose } from '@/lib/game-engine';
@@ -19,8 +21,18 @@ import type { ComplianceReportDoc, PlayerAdminDoc, SectorDoc, WaveDoc } from '@/
  * elimination tag, Blackout Wave start/close with camper exposure, or sector shrink.
  */
 export async function POST(req: Request) {
+  const csrf = verifySameOrigin(req);
+  if (!csrf.ok) return csrf.response;
+
   const auth = await verifyAdminAuth(req);
   if (!auth.ok) return auth.response;
+
+  if (!isDemoModeAllowed()) {
+    return NextResponse.json(
+      { error: 'Demo mode is disabled in production (ALLOW_DEMO_MODE=false).' },
+      { status: 403 }
+    );
+  }
 
   let body: unknown = {};
   try {

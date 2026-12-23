@@ -1,11 +1,15 @@
 import { NextResponse } from 'next/server';
 import { getAdminDb } from '@/lib/firebase-admin';
 import { verifyAdminAuth } from '@/lib/auth';
+import { verifySameOrigin } from '@/lib/csrf';
 import { adminSectorUpdateSchema } from '@/lib/validation';
 import { addPublicEvent, getOrInitGameState, writeAuditLog } from '@/lib/server-game';
 import type { SectorDoc } from '@/types/game';
 
 export async function POST(req: Request) {
+  const csrf = verifySameOrigin(req);
+  if (!csrf.ok) return csrf.response;
+
   const auth = await verifyAdminAuth(req);
   if (!auth.ok) return auth.response;
 

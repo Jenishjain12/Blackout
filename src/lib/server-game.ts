@@ -14,6 +14,7 @@ import {
 import {
   buildLeaderboard,
   computeWinners,
+  formatPublicCode,
   generateQrToken,
   generateRotatingWaveCode,
 } from '@/lib/game-engine';
@@ -155,6 +156,7 @@ export function composePlayerPrivateDoc(input: {
 
     targetView = {
       displayName: target.displayName,
+      publicCode: target.publicCode || formatPublicCode(target.badgeNumber),
       branch: target.branch,
       year: target.year,
       avatarInitials: getInitials(target.displayName),
@@ -248,6 +250,7 @@ export function composePlayerPrivateDoc(input: {
   return {
     playerId: player.playerId,
     badgeNumber: player.badgeNumber,
+    publicCode: player.publicCode || formatPublicCode(player.badgeNumber),
     displayName: player.displayName,
     branch: player.branch,
     year: player.year,

@@ -1,7 +1,9 @@
 import { NextResponse } from 'next/server';
 import { getAdminDb } from '@/lib/firebase-admin';
 import { verifyAdminAuth } from '@/lib/auth';
+import { verifySameOrigin } from '@/lib/csrf';
 import { adminDisputeResolveSchema } from '@/lib/validation';
+import type { AnomalyAlertDoc } from '@/types/game';
 import {
   buildLeaderboard,
   computeWinners,
@@ -20,6 +22,9 @@ export async function POST(
   req: Request,
   context: { params: Promise<{ id: string }> }
 ) {
+  const csrf = verifySameOrigin(req);
+  if (!csrf.ok) return csrf.response;
+
   const auth = await verifyAdminAuth(req);
   if (!auth.ok) return auth.response;
 
@@ -66,6 +71,25 @@ export async function POST(
           resolutionNote: parsed.data.resolutionNote || 'Tag upheld as valid.',
           resolvedAtMs: nowMs,
         });
+        if (reporter) {
+          const nextDismissed = (reporter.dismissedDisputeCount ?? 0) + 1;
+          tx.update(reporterRef, { dismissedDisputeCount: nextDismissed, updatedAtMs: nowMs });
+          if (nextDismissed >= 2) {
+            const alertRef = db.collection('anomaly_alerts').doc();
+            tx.set(alertRef, {
+              id: alertRef.id,
+              type: 'REPEATED_DISPUTE_SPAM',
+              severity: 'MEDIUM',
+              status: 'OPEN',
+              summary: `${reporter.displayName} has filed ${nextDismissed} dismissed disputes.`,
+              playerIds: [reporter.playerId],
+              playerNames: [reporter.displayName],
+              metadata: { dismissedDisputeCount: nextDismissed },
+              createdAtMs: nowMs,
+              updatedAtMs: nowMs,
+            } satisfies AnomalyAlertDoc);
+          }
+        }
         if (reporter?.uid) {
           tx.set(
             db.collection('players_private').doc(reporter.uid),

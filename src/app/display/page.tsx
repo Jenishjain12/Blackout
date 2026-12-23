@@ -315,15 +315,18 @@ export default function DisplayPage() {
 
       {/* FINAL 1v1 SHOWDOWN Dramatic Overlay */}
       <AnimatePresence>
-        {phase === 'FINALE_1V1' && (
+        {(phase === 'FINALE_1V1' ||
+          (phase === 'SHRINKING_ZONE' && gameState?.nextPulseAtMs && gameState.nextPulseAtMs > nowMs)) && (
           <motion.div
             initial={{ opacity: 0, y: 20 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0 }}
             className="pointer-events-none fixed bottom-6 left-1/2 z-40 -translate-x-1/2 border border-crimson bg-obsidian/95 px-8 py-3 text-center"
           >
-            <p className="font-mono text-sm font-bold uppercase tracking-[0.28em] text-crimson-bright animate-pulse">
-              FINAL 1v1 SHOWDOWN — CONVERGE ON MAIN GROUND HUB
+            <p className="tabular font-mono text-sm font-bold uppercase tracking-[0.24em] text-crimson-bright animate-pulse">
+              {gameState?.nextPulseAtMs && gameState.nextPulseAtMs > nowMs
+                ? `RAPID PULSE IN ${formatCountdown(gameState.nextPulseAtMs - nowMs)}`
+                : 'FINAL 1v1 SHOWDOWN — CONVERGE ON MAIN GROUND HUB'}
             </p>
           </motion.div>
         )}

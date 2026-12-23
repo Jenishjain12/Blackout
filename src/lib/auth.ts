@@ -1,8 +1,14 @@
 import crypto from 'node:crypto';
 import { NextResponse, type NextRequest } from 'next/server';
-import { getAdminAuth } from '@/lib/firebase-admin';
-import { MARSHAL_COOKIE_NAME } from '@/lib/constants';
+import { getAdminApp, getAdminAuth, getAdminDb } from '@/lib/firebase-admin';
+import { getAppCheck } from 'firebase-admin/app-check';
+import {
+  DEVICE_SESSION_COOKIE_NAME,
+  MARSHAL_COOKIE_NAME,
+} from '@/lib/constants';
+import { getSessionSigningSecret, isAppCheckEnforced } from '@/lib/env';
 import { timingSafeEqualStr } from '@/lib/game-engine';
+import type { PlayerAdminDoc } from '@/types/game';
 
 export interface VerifiedUser {
   uid: string;
@@ -17,20 +23,74 @@ export interface MarshalSession {
   expiresAtMs: number;
 }
 
-function getSessionSecret(): string {
-  return process.env.SESSION_SECRET || 'blackout-session-secret-change-in-production';
-}
-
-function extractBearerToken(req: NextRequest | Request): string | null {
+export function extractBearerToken(req: NextRequest | Request): string | null {
   const authHeader = req.headers.get('authorization') || req.headers.get('Authorization');
   if (!authHeader) return null;
   const match = authHeader.match(/^Bearer\s+(.+)$/i);
   return match ? match[1].trim() : null;
 }
 
+export function generateDeviceSessionToken(): string {
+  return crypto.randomBytes(32).toString('hex'); // 256-bit CSPRNG
+}
+
+export function hashDeviceSessionToken(rawToken: string): string {
+  return crypto.createHash('sha256').update(rawToken.trim()).digest('hex');
+}
+
+export function setDeviceSessionCookie(res: NextResponse, rawToken: string): void {
+  res.cookies.set(DEVICE_SESSION_COOKIE_NAME, rawToken, {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: process.env.NODE_ENV === 'production',
+    path: '/',
+    maxAge: 12 * 60 * 60, // 12h covers entire fest day
+  });
+}
+
+export function clearDeviceSessionCookie(res: NextResponse): void {
+  res.cookies.delete(DEVICE_SESSION_COOKIE_NAME);
+}
+
+/**
+ * Optional Firebase App Check verification (env-gated via ENABLE_APP_CHECK='true').
+ */
+export async function verifyOptionalAppCheck(
+  req: NextRequest | Request
+): Promise<{ ok: true } | { ok: false; response: NextResponse }> {
+  if (!isAppCheckEnforced()) {
+    return { ok: true };
+  }
+  const appCheckToken = req.headers.get('x-firebase-appcheck');
+  if (!appCheckToken) {
+    return {
+      ok: false,
+      response: NextResponse.json(
+        { error: 'App attestation required. Reload the app in a supported browser.' },
+        { status: 401 }
+      ),
+    };
+  }
+  try {
+    await getAppCheck(getAdminApp()).verifyToken(appCheckToken);
+    return { ok: true };
+  } catch {
+    return {
+      ok: false,
+      response: NextResponse.json(
+        { error: 'Invalid app attestation token.' },
+        { status: 401 }
+      ),
+    };
+  }
+}
+
 export async function verifyFirebaseUser(
   req: NextRequest | Request
 ): Promise<{ ok: true; user: VerifiedUser } | { ok: false; response: NextResponse }> {
+  const appCheck = await verifyOptionalAppCheck(req);
+  if (!appCheck.ok) return appCheck;
+
   const token = extractBearerToken(req);
   if (!token) {
     return {
@@ -63,6 +123,86 @@ export async function verifyFirebaseUser(
       ),
     };
   }
+}
+
+/**
+ * Pure validator for device session binding (unit-testable).
+ * Enforces constant-time hash comparison against `player.activeSessionHash`.
+ */
+export function verifyDeviceSessionBinding(input: {
+  cookieToken: string | undefined | null;
+  storedSessionHash: string | undefined | null;
+}): { ok: true } | { ok: false; code: 'SESSION_REPLACED'; message: string } {
+  // Backward-compatible only when an older pre-hardening player doc has never been issued a hash yet
+  if (!input.storedSessionHash) {
+    return { ok: true };
+  }
+  if (!input.cookieToken || input.cookieToken.trim().length < 16) {
+    return {
+      ok: false,
+      code: 'SESSION_REPLACED',
+      message: 'This badge is active on another device. Visit a Marshal if you switched phones.',
+    };
+  }
+  const candidateHash = hashDeviceSessionToken(input.cookieToken);
+  if (!timingSafeEqualStr(candidateHash, input.storedSessionHash)) {
+    return {
+      ok: false,
+      code: 'SESSION_REPLACED',
+      message: 'This badge is active on another device. Visit a Marshal if you switched phones.',
+    };
+  }
+  return { ok: true };
+}
+
+/**
+ * Verifies BOTH:
+ *  1) Valid Firebase Auth ID token, AND
+ *  2) Matching `httpOnly` device session cookie (`sha256(cookie) === activeSessionHash`).
+ */
+export async function verifyPlayerWithDeviceSession(
+  req: NextRequest
+): Promise<
+  | { ok: true; user: VerifiedUser; player: PlayerAdminDoc }
+  | { ok: false; response: NextResponse }
+> {
+  const auth = await verifyFirebaseUser(req);
+  if (!auth.ok) return auth;
+
+  const snap = await getAdminDb()
+    .collection('players_admin')
+    .where('uid', '==', auth.user.uid)
+    .limit(1)
+    .get();
+
+  if (snap.empty) {
+    return {
+      ok: false,
+      response: NextResponse.json(
+        { error: 'Player badge not linked to this device.' },
+        { status: 404 }
+      ),
+    };
+  }
+
+  const player = snap.docs[0].data() as PlayerAdminDoc;
+  const cookieToken = req.cookies.get(DEVICE_SESSION_COOKIE_NAME)?.value;
+  const binding = verifyDeviceSessionBinding({
+    cookieToken,
+    storedSessionHash: player.activeSessionHash ?? null,
+  });
+
+  if (!binding.ok) {
+    return {
+      ok: false,
+      response: NextResponse.json(
+        { error: binding.message, code: binding.code },
+        { status: 401 }
+      ),
+    };
+  }
+
+  return { ok: true, user: auth.user, player };
 }
 
 export function getAllowedAdminEmails(): Set<string> {
@@ -137,11 +277,11 @@ export function signMarshalSession(marshalId: string): string {
   const payload: MarshalSession = {
     marshalId,
     issuedAtMs: nowMs,
-    expiresAtMs: nowMs + 12 * 60 * 60 * 1000, // 12h event shift
+    expiresAtMs: nowMs + 6 * 60 * 60 * 1000, // 6h event shift TTL
   };
   const encoded = Buffer.from(JSON.stringify(payload)).toString('base64url');
   const sig = crypto
-    .createHmac('sha256', getSessionSecret())
+    .createHmac('sha256', getSessionSigningSecret())
     .update(encoded)
     .digest('base64url');
   return `${encoded}.${sig}`;
@@ -153,7 +293,7 @@ export function verifyMarshalToken(token: string | undefined): MarshalSession | 
   if (parts.length !== 2) return null;
   const [encoded, sig] = parts;
   const expectedSig = crypto
-    .createHmac('sha256', getSessionSecret())
+    .createHmac('sha256', getSessionSigningSecret())
     .update(encoded)
     .digest('base64url');
   if (!timingSafeEqualStr(sig, expectedSig)) return null;
@@ -177,7 +317,6 @@ export async function verifyMarshalOrAdminAuth(
   | { ok: true; role: 'MARSHAL' | 'ADMIN'; actorId: string; actorLabel: string }
   | { ok: false; response: NextResponse }
 > {
-  // Check Marshal signed cookie first
   const cookieToken = req.cookies.get(MARSHAL_COOKIE_NAME)?.value;
   const session = verifyMarshalToken(cookieToken);
   if (session) {
@@ -189,7 +328,6 @@ export async function verifyMarshalOrAdminAuth(
     };
   }
 
-  // Fallback: Admins can also operate marshal endpoints
   const bearer = extractBearerToken(req);
   if (bearer) {
     const adminCheck = await verifyAdminAuth(req);

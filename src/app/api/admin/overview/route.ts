@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { getAdminDb } from '@/lib/firebase-admin';
 import { verifyAdminAuth } from '@/lib/auth';
 import { ensureDefaultSectorsAndCheckpoints, getOrInitGameState } from '@/lib/server-game';
+import { formatPublicCode } from '@/lib/game-engine';
 import type {
   AdminLoopNode,
   AdminPlayerRow,
@@ -24,13 +25,14 @@ export async function GET(req: Request) {
   const db = getAdminDb();
 
   try {
-    const [gameState, sectors, playersSnap, disputesSnap, complianceSnap, wavesSnap, chkSnap, auditSnap] =
+    const [gameState, sectors, playersSnap, disputesSnap, complianceSnap, anomalySnap, wavesSnap, chkSnap, auditSnap] =
       await Promise.all([
         getOrInitGameState(),
         ensureDefaultSectorsAndCheckpoints(),
         db.collection('players_admin').orderBy('badgeNumber', 'asc').get(),
         db.collection('disputes').orderBy('createdAtMs', 'desc').limit(100).get(),
         db.collection('compliance_reports').where('status', '==', 'OPEN').get(),
+        db.collection('anomaly_alerts').where('status', '==', 'OPEN').get(),
         db.collection('waves').orderBy('waveNumber', 'desc').limit(20).get(),
         db.collection('checkpoints').orderBy('sectorId', 'asc').get(),
         db.collection('audit_log').orderBy('timestampMs', 'desc').limit(150).get(),
@@ -41,6 +43,15 @@ export async function GET(req: Request) {
     const players: AdminPlayerRow[] = playersRaw.map((p) => ({
       playerId: p.playerId,
       badgeNumber: p.badgeNumber,
+      publicCode: p.publicCode || formatPublicCode(p.badgeNumber),
+      badgeVersion: p.badgeVersion ?? 1,
+      badgeUnreadableNeedsReprint: Boolean(p.badgeUnreadableNeedsReprint),
+      deviceResetCount: p.deviceResetCount ?? 0,
+      ineligibleForTopHunter: Boolean(p.ineligibleForTopHunter),
+      eligibilityNote: p.eligibilityNote ?? null,
+      consecutiveMissedWaves: p.consecutiveMissedWaves ?? 0,
+      waveExemptUntilWaveNumber: p.waveExemptUntilWaveNumber ?? null,
+      autoDqPending: Boolean(p.autoDqPending && p.status === 'ALIVE'),
       displayName: p.displayName,
       rollOrRegNo: p.rollOrRegNo,
       branch: p.branch,
@@ -89,6 +100,7 @@ export async function GET(req: Request) {
       loopNodes,
       disputes: disputesSnap.docs.map((d) => d.data() as DisputeDoc),
       openComplianceCount: complianceSnap.size,
+      openAnomaliesCount: anomalySnap.size,
       waves: wavesSnap.docs.map((d) => d.data() as WaveDoc),
       checkpoints: chkSnap.docs.map((d) => d.data() as CheckpointDoc),
       auditLogs: auditSnap.docs.map((d) => d.data() as AuditLogDoc),
