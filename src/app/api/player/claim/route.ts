@@ -98,6 +98,13 @@ export async function POST(req: Request) {
         };
       }
 
+      // Read target BEFORE any writes (Firestore transaction invariant)
+      let target: PlayerAdminDoc | null = null;
+      if (player.targetId) {
+        const tSnap = await tx.get(db.collection('players_admin').doc(player.targetId));
+        if (tSnap.exists) target = tSnap.data() as PlayerAdminDoc;
+      }
+
       const nextStatus =
         player.status === 'REGISTERED' ? 'CHECKED_IN' : player.status;
 
@@ -109,12 +116,6 @@ export async function POST(req: Request) {
         updatedAtMs: nowMs,
       };
       tx.set(docRef, updated);
-
-      let target: PlayerAdminDoc | null = null;
-      if (updated.targetId) {
-        const tSnap = await tx.get(db.collection('players_admin').doc(updated.targetId));
-        if (tSnap.exists) target = tSnap.data() as PlayerAdminDoc;
-      }
 
       const priv = composePlayerPrivateDoc({
         player: updated,
