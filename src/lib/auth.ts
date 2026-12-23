@@ -349,3 +349,115 @@ export async function verifyMarshalOrAdminAuth(
     ),
   };
 }
+
+// ==============================================================================
+// LEAST-PRIVILEGE CASTER / MC SESSION AUTH (`/admin/cast` & `/api/cast/*`)
+// CASTER cookies are NEVER accepted by `/api/admin/**` or `/api/marshal/**`!
+// ==============================================================================
+
+export const CASTER_COOKIE_NAME = 'blackout_caster_session';
+
+export interface CasterSession {
+  role: 'CASTER';
+  issuedAtMs: number;
+  expiresAtMs: number;
+}
+
+export function verifyCasterPin(candidatePin: string): {
+  configured: boolean;
+  valid: boolean;
+} {
+  const expectedHash = process.env.CASTER_PIN_HASH?.trim().toLowerCase() || '';
+  const expectedPlain = process.env.CASTER_PIN?.trim() || '';
+  if (!expectedHash && !expectedPlain) {
+    return { configured: false, valid: false };
+  }
+
+  const trimmed = candidatePin.trim();
+  if (expectedHash && /^[0-9a-f]{64}$/.test(expectedHash)) {
+    const candidateHash = crypto.createHash('sha256').update(trimmed).digest('hex');
+    return { configured: true, valid: timingSafeEqualStr(candidateHash, expectedHash) };
+  }
+  // Fail-closed in prod if only weak/plaintext dev fallback left? Allow non-empty env CASTER_PIN if explicitly set
+  const hashA = crypto.createHash('sha256').update(trimmed).digest('hex');
+  const hashB = crypto.createHash('sha256').update(expectedPlain).digest('hex');
+  return { configured: true, valid: timingSafeEqualStr(hashA, hashB) };
+}
+
+export function signCasterSession(): string {
+  const nowMs = Date.now();
+  const payload: CasterSession = {
+    role: 'CASTER',
+    issuedAtMs: nowMs,
+    expiresAtMs: nowMs + 8 * 60 * 60 * 1000, // 8h fest broadcast TTL
+  };
+  const encoded = Buffer.from(JSON.stringify(payload)).toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', getSessionSigningSecret())
+    .update(`caster:${encoded}`)
+    .digest('base64url');
+  return `${encoded}.${sig}`;
+}
+
+export function verifyCasterToken(token: string | undefined): CasterSession | null {
+  if (!token) return null;
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [encoded, sig] = parts;
+  const expectedSig = crypto
+    .createHmac('sha256', getSessionSigningSecret())
+    .update(`caster:${encoded}`)
+    .digest('base64url');
+  if (!timingSafeEqualStr(sig, expectedSig)) return null;
+
+  try {
+    const parsed = JSON.parse(
+      Buffer.from(encoded, 'base64url').toString('utf8')
+    ) as CasterSession;
+    if (parsed.role !== 'CASTER' || !parsed.expiresAtMs || parsed.expiresAtMs < Date.now()) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export async function verifyCasterOrAdminAuth(
+  req: NextRequest
+): Promise<
+  | { ok: true; role: 'CASTER' | 'ADMIN'; actorId: string; actorLabel: string }
+  | { ok: false; response: NextResponse }
+> {
+  const cookieToken = req.cookies.get(CASTER_COOKIE_NAME)?.value;
+  const caster = verifyCasterToken(cookieToken);
+  if (caster) {
+    return {
+      ok: true,
+      role: 'CASTER',
+      actorId: 'caster',
+      actorLabel: 'MC / Caster',
+    };
+  }
+
+  const bearer = extractBearerToken(req);
+  if (bearer) {
+    const adminCheck = await verifyAdminAuth(req);
+    if (adminCheck.ok) {
+      return {
+        ok: true,
+        role: 'ADMIN',
+        actorId: adminCheck.user.uid,
+        actorLabel: adminCheck.user.email || 'Admin',
+      };
+    }
+  }
+
+  return {
+    ok: false,
+    response: NextResponse.json(
+      { error: 'Caster PIN or Admin authentication required.' },
+      { status: 401 }
+    ),
+  };
+}

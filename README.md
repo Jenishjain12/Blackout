@@ -134,3 +134,54 @@ npm run build
    - Sign a spare tablet/phone into `/marshal` or `/admin`, open `/kiosk/[checkpointId]` from **Print Studio → Checkpoint Posters**, and keep it plugged in under shade. Rotating HMAC QR + 4-char PIN auto-refresh every 5 minutes (1 grace window).
 7. **Optional Firebase App Check Rollout:**
    - Register reCAPTCHA v3 in Firebase Console → App Check, set `NEXT_PUBLIC_RECAPTCHA_SITE_KEY`, monitor in **Monitor** mode first, then flip `ENABLE_APP_CHECK="true"` and `NEXT_PUBLIC_ENABLE_APP_CHECK="true"`.
+
+---
+
+## 8. Live GPS Radar, Wave Reveal & Red Zone Setup
+
+1. **Campus Calibration (Required Before Fest):**
+   - Stand at SKIT Jaipur Main Ground, open `/admin` → **Zones & GPS**, and click **Use My GPS** (or paste exact `lat, lng` from Google Maps). The uncalibrated banner clears once saved.
+2. **Draw Campus Zones & Export Backup:**
+   - Click the dark Leaflet map to add vertices for `RED_ZONE`, `PLAY_BOUNDARY`, and `SAFE_ZONE` polygons. Optionally link a polygon to a `sector` — flipping that sector to `LOCKED` automatically enforces it as a Red Zone! Click **Export GeoJSON** to keep a reusable backup.
+3. **Firebase Quota Math (Spark Free Tier = 20,000 writes/day):**
+
+   | Preset | Interval | Writes / Player (4h) | 100 Players (4h) | Recommended Plan |
+   | --- | --- | --- | --- | --- |
+   | `SPARK_SAVER_60S` (default) | 60s | 240 | 24,000 (use shorter 3h window or ~75 players for Spark) | Spark / Blaze |
+   | `BALANCED_20S` | 20s | 720 | 72,000 (~₹5–10 total on Blaze) | Blaze |
+   | `FINALE_8S` | 8s | 1,800 (only ~15m finale ≈ 112/player) | Minimal during Finale 1v1 | Blaze / Finale |
+
+   *(Live write projections appear right inside `/admin` → **Zones & GPS**.)*
+4. **Post-Event GPS Privacy Purge:**
+   - Immediately after Pravah 2027 ends, open `/admin` → **Zones & GPS** and click **Purge All GPS Data** (double-confirm). This deletes every document in `player_locations` and `reveal_snapshots`.
+
+---
+
+## 9. Spoiler-Safe MC / Caster View (`/admin/cast`) & PA Soundboard
+
+BLACKOUT includes a dedicated, least-privilege broadcast console for the outdoor fest host so they never need the Admin password or raw GPS access.
+
+### Generating `CASTER_PIN_HASH`
+Store a SHA-256 hash of your booth PIN in Vercel Environment Variables (`CASTER_PIN_HASH`) instead of plaintext:
+
+```bash
+node -e "console.log(require('crypto').createHash('sha256').update('YOUR_6_DIGIT_PIN').digest('hex'))"
+```
+
+*(For local development only, you can use `CASTER_PIN="9021"` in `.env.local`.)*
+
+### PA Speaker & Booth Safety Setup
+1. Connect the MC laptop/tablet headphone jack (or Bluetooth receiver) to an **aux/line-in channel** on the PA mixer — start with mixer fader at `0`.
+2. Open `/admin/cast`, unlock with the Caster PIN, and tap **TAP TO ENABLE AUDIO** once (unlocks browser Web Audio API + DynamicsCompressor limiter).
+3. Test **Wave Horn** at low gain and raise the mixer slowly so it punches without clipping.
+4. Keep **Auto-Fire SFX** `OFF` during rehearsals; toggle `ON` only once the booth crew agrees on volume.
+5. **Anti-Spoiler Guarantees:** `/admin/cast` never receives coordinates, target links, `playerId`, or `BLK-XXX` callsigns mid-game. Sector names are suppressed below `minPlayersInSectorForCallout` (default `3`), dark-phase proximity cues are suppressed by default, and low-density sectors mask counts as `< 2`.
+
+---
+
+## 10. Calibration Blitz — Clock-Synced Audio, Haptics & Pre-Roll
+
+Before starting `OPEN_HUNT` on the lawn:
+1. Have all players open `/play` during `HEAD_START`, tap the **Sound/Haptics** button (or `Enable Sound / Haptics & Sync Test` chip), pick `Haptics` (stealth default) or `Sound+` (`Earbud Stealth 35%`), and tap **Test Pulse & Sync Clock**.
+2. On the PA mixer, unmute **either** `/display` (`STAGE AUDIO: LIVE`) **or** `/admin/cast` (`Auto-Fire SFX: ON`) — **never both** on the same mixer to avoid echo.
+3. From `/admin` → **Demo Mode** (or **Waves** with `Pre-Roll Sync: 3s`), launch a **30s Manhunt Wave**. Every device runs median-of-3 `/api/health/time` sync so the `3-2-1` pre-roll sonar, opening horn, final 10s accelerating ticks (`1 Hz → 2 Hz`), and `SIGNAL DARK` sub-drop hit together. Target GPS stays hidden until `startsAtMs`.

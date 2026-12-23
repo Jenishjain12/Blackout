@@ -22,6 +22,28 @@ export async function POST(req: NextRequest) {
   const auth = await verifyPlayerWithDeviceSession(req);
   if (!auth.ok) return auth.response;
 
+  if (auth.player.isRestricted) {
+    return NextResponse.json(
+      {
+        error:
+          'You are currently RESTRICTED due to a Red Zone violation. Exit the zone and request Marshal release.',
+        code: 'PLAYER_RESTRICTED',
+      },
+      { status: 403 }
+    );
+  }
+
+  if (auth.player.safeZoneExemptUntilMs && auth.player.safeZoneExemptUntilMs > Date.now()) {
+    return NextResponse.json(
+      {
+        error:
+          'Checkpoint actions are paused while your temporary Safe Zone exemption is active.',
+        code: 'EXEMPT_CANNOT_TAG',
+      },
+      { status: 403 }
+    );
+  }
+
   const bodyRes = await readBoundedJson(req);
   if (!bodyRes.ok) return bodyRes.response;
 

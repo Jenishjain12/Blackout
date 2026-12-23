@@ -12,6 +12,7 @@ import {
   planTagExecution,
 } from '@/lib/game-engine';
 import { detectAndPersistTagAnomalies } from '@/lib/anomaly-detector';
+import { qualifiesForApexStrike } from '@/lib/awards';
 import type { AnomalyAlertDoc } from '@/types/game';
 import {
   composePlayerPrivateDoc,
@@ -310,6 +311,21 @@ export async function executeAtomicTag(
         ? gameState.activeWave.waveNumber
         : target.lastCheckInWaveNumber || null;
 
+    const apexCheck = qualifiesForApexStrike({
+      method: eliminationMethod,
+      waveStartedAtMs:
+        gameState.activeWave?.status === 'ACTIVE' ? gameState.activeWave.startedAtMs : null,
+      waveEndsAtMs:
+        gameState.activeWave?.status === 'ACTIVE' ? gameState.activeWave.endsAtMs : null,
+      tagAtMs: nowMs,
+    });
+    const betterApex =
+      apexCheck.qualifies &&
+      apexCheck.elapsedSeconds !== null &&
+      (hunter.fastestWaveTagSeconds === null ||
+        hunter.fastestWaveTagSeconds === undefined ||
+        apexCheck.elapsedSeconds < hunter.fastestWaveTagSeconds);
+
     // 1. Update Hunter
     const updatedHunter: PlayerAdminDoc = {
       ...hunter,
@@ -321,6 +337,12 @@ export async function executeAtomicTag(
       failedCodeAttempts: 0,
       failedCodeWindowStartMs: 0,
       codeLockoutUntilMs: null,
+      ...(betterApex
+        ? {
+            fastestWaveTagSeconds: apexCheck.elapsedSeconds,
+            fastestWaveTagNumber: gameState.activeWave?.waveNumber ?? null,
+          }
+        : {}),
       updatedAtMs: nowMs,
     };
     tx.set(hunterRef, updatedHunter);

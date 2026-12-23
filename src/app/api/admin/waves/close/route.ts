@@ -18,6 +18,10 @@ import {
   writeAuditLog,
   writePrivatePlayerInTx,
 } from '@/lib/server-game';
+import { getOrInitGpsSettings, triggerGlobalRevealAndSweep } from '@/lib/gps-service';
+import { getLocationStore } from '@/lib/location-store';
+import { haversineMeters } from '@/lib/geo-math';
+import { computeWaveGhostStep } from '@/lib/awards';
 import type { GameStatePublic, PlayerAdminDoc, WaveDoc } from '@/types/game';
 
 export async function POST(req: Request) {
@@ -46,6 +50,136 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'Active wave document not found.' }, { status: 404 });
     }
     const wave = waveSnap.data() as WaveDoc;
+
+    const requiresCheckpointScan = wave.requiresCheckpointScan !== false;
+    const gpsSettings = await getOrInitGpsSettings();
+    const nextWaveScheduledAtMs =
+      gpsSettings.waveIntervalMinutes && gpsSettings.waveIntervalMinutes > 0
+        ? nowMs + gpsSettings.waveIntervalMinutes * 60 * 1000
+        : null;
+
+    // Pure Manhunt Radar-Only waves (`requiresCheckpointScan: false`) never penalize missed check-ins!
+    if (!requiresCheckpointScan) {
+      const [alivePlayersSnap, liveLocs] = await Promise.all([
+        db.collection('players_admin').where('status', '==', 'ALIVE').get(),
+        getLocationStore().getAllLiveLocations(),
+      ]);
+      const locMap = new Map(liveLocs.map((l) => [l.playerId, l]));
+      const ghostMinDist = state.ghostMinDistanceMeters ?? 25;
+
+      const batch = db.batch();
+      for (const pd of alivePlayersSnap.docs) {
+        const p = pd.data() as PlayerAdminDoc;
+        const tLoc = locMap.get(p.playerId);
+        const hLoc = p.hunterId ? locMap.get(p.hunterId) : undefined;
+        let minDist: number | null = null;
+        if (
+          tLoc &&
+          hLoc &&
+          tLoc.accuracyMeters <= 30 &&
+          hLoc.accuracyMeters <= 30 &&
+          !p.gpsSpoofFlagged
+        ) {
+          minDist = Math.round(haversineMeters(hLoc, tLoc) * 10) / 10;
+        }
+        const ghostStep = computeWaveGhostStep({
+          currentStreak: p.ghostWaveStreak ?? 0,
+          maxStreak: p.maxGhostWaveStreak ?? 0,
+          totalGhostWaves: p.ghostTotalWaves ?? 0,
+          minHunterDistanceMeters: minDist,
+          ghostMinDistanceMeters: ghostMinDist,
+        });
+        const closer =
+          minDist !== null &&
+          minDist >= 0.5 &&
+          (!p.closestHunterApproach || minDist < p.closestHunterApproach.meters);
+
+        batch.update(pd.ref, {
+          wavesSurvivedCount: (p.wavesSurvivedCount ?? 0) + 1,
+          ...ghostStep,
+          ...(closer && p.hunterId
+            ? {
+                closestHunterApproach: {
+                  meters: minDist!,
+                  waveNumber: wave.waveNumber,
+                  hunterId: p.hunterId,
+                  sectorName: p.lastSectorId ? sectorMap.get(p.lastSectorId)?.name ?? null : null,
+                  atMs: nowMs,
+                },
+              }
+            : {}),
+          updatedAtMs: nowMs,
+        });
+      }
+
+      batch.update(waveRef, {
+        status: 'CLOSED',
+        closedAtMs: nowMs,
+        exposedPlayerIds: [],
+        exposedCount: 0,
+      });
+      batch.set(
+        gameStateRef(),
+        {
+          activeWave: {
+            ...state.activeWave,
+            status: 'CLOSED',
+            exposedCount: 0,
+            checkedInCount: wave.checkedInPlayerIds.length,
+          },
+          nextWaveScheduledAtMs,
+          serverTimeMs: nowMs,
+          updatedAtMs: nowMs,
+        },
+        { merge: true }
+      );
+      await batch.commit();
+
+      await addPublicEvent(
+        {
+          type: 'WAVE_END',
+          waveNumber: wave.waveNumber,
+          message: `BLACKOUT WAVE ${wave.waveNumber} ENDED — Signals dark.`,
+          attributionState: state.attributionMode,
+        },
+        nowMs
+      );
+
+      let revealSummary = null;
+      if (gpsSettings.gpsEnabled && gpsSettings.autoRevealAfterWave) {
+        revealSummary = await triggerGlobalRevealAndSweep({
+          triggeredBy: 'WAVE_CLOSE',
+          waveNumber: wave.waveNumber,
+          actorId: auth.user.uid,
+          actorLabel: auth.user.email || 'Admin',
+          nowMs,
+        });
+      }
+
+      await writeAuditLog({
+        action: 'WAVE_CLOSED',
+        actorRole: 'ADMIN',
+        actorId: auth.user.uid,
+        actorLabel: auth.user.email || 'Admin',
+        metadata: {
+          waveId: wave.waveId,
+          waveNumber: wave.waveNumber,
+          requiresCheckpointScan: false,
+          exposedCount: 0,
+        },
+      });
+
+      return NextResponse.json({
+        ok: true,
+        exposedCount: 0,
+        autoDqPendingCount: 0,
+        autoDqRemoved: 0,
+        exemptCount: 0,
+        revealTriggered: Boolean(revealSummary),
+        activeReveal: revealSummary,
+        message: `Blackout Wave ${wave.waveNumber} ended — signals dark (no checkpoint penalties).`,
+      });
+    }
 
     const allSnap = await db.collection('players_admin').get();
     const byId = new Map<string, PlayerAdminDoc>();
@@ -164,6 +298,7 @@ export async function POST(req: Request) {
           exposedCount: exposedAllIds.length,
           checkedInCount: wave.checkedInPlayerIds.length,
         },
+        nextWaveScheduledAtMs,
         serverTimeMs: nowMs,
         updatedAtMs: nowMs,
       },
@@ -340,16 +475,29 @@ export async function POST(req: Request) {
       },
     });
 
+    let revealSummary = null;
+    if (gpsSettings.gpsEnabled && gpsSettings.autoRevealAfterWave) {
+      revealSummary = await triggerGlobalRevealAndSweep({
+        triggeredBy: 'WAVE_CLOSE',
+        waveNumber: wave.waveNumber,
+        actorId: auth.user.uid,
+        actorLabel: auth.user.email || 'Admin',
+        nowMs,
+      });
+    }
+
     return NextResponse.json({
       ok: true,
       exposedCount: exposedAllIds.length,
       autoDqPendingCount: actionMode === 'PREVIEW_CONFIRM' ? esc.escalateDq.length : 0,
       autoDqRemoved,
       exemptCount: esc.exemptIds.length,
+      revealTriggered: Boolean(revealSummary),
+      activeReveal: revealSummary,
       message:
         actionMode === 'PREVIEW_CONFIRM' && esc.escalateDq.length > 0
           ? `Wave ${wave.waveNumber} closed: ${exposedAllIds.length} exposed, ${esc.escalateDq.length} flagged for 2-wave DQ review.`
-          : `Wave ${wave.waveNumber} closed. ${exposedAllIds.length} missed check-in(s) processed.`,
+          : `Wave ${wave.waveNumber} closed. ${exposedAllIds.length} missed check-in(s) processed.${revealSummary ? ` Global Reveal live (${revealSummary.durationSeconds}s).` : ''}`,
     });
   } catch (err) {
     console.error('[api/admin/waves/close]', err);

@@ -1,0 +1,74 @@
+import { getAdminDb } from '@/lib/firebase-admin';
+import type { PlayerLocationDoc } from '@/types/game';
+
+// ==============================================================================
+// BLACKOUT // QUOTA-SAFE LOCATION STORE ABSTRACTION
+// Default backend: Firestore (`player_locations/{playerId}`, server-only).
+// Structured cleanly so an event with 500+ players can swap to RTDB later
+// without rewriting API routes or game logic.
+// ==============================================================================
+
+const COLLECTION = 'player_locations';
+
+export interface LocationStore {
+  upsertPlayerLocation(doc: PlayerLocationDoc): Promise<void>;
+  getPlayerLocation(playerId: string): Promise<PlayerLocationDoc | null>;
+  getAllLiveLocations(): Promise<PlayerLocationDoc[]>;
+  deleteLocations(playerIds: string[]): Promise<number>;
+  purgeAllLocations(maxBatch?: number): Promise<number>;
+}
+
+export const firestoreLocationStore: LocationStore = {
+  async upsertPlayerLocation(doc: PlayerLocationDoc): Promise<void> {
+    await getAdminDb().collection(COLLECTION).doc(doc.playerId).set(doc);
+  },
+
+  async getPlayerLocation(playerId: string): Promise<PlayerLocationDoc | null> {
+    const snap = await getAdminDb().collection(COLLECTION).doc(playerId).get();
+    if (!snap.exists) return null;
+    return snap.data() as PlayerLocationDoc;
+  },
+
+  async getAllLiveLocations(): Promise<PlayerLocationDoc[]> {
+    const snap = await getAdminDb().collection(COLLECTION).get();
+    return snap.docs.map((d) => d.data() as PlayerLocationDoc);
+  },
+
+  async deleteLocations(playerIds: string[]): Promise<number> {
+    if (playerIds.length === 0) return 0;
+    const db = getAdminDb();
+    let deleted = 0;
+    for (let i = 0; i < playerIds.length; i += 400) {
+      const batch = db.batch();
+      const chunk = playerIds.slice(i, i + 400);
+      for (const id of chunk) {
+        batch.delete(db.collection(COLLECTION).doc(id));
+      }
+      await batch.commit();
+      deleted += chunk.length;
+    }
+    return deleted;
+  },
+
+  async purgeAllLocations(maxBatch = 400): Promise<number> {
+    const db = getAdminDb();
+    let total = 0;
+    // Loop in chunks to stay safe inside Firestore batch limits
+    for (let round = 0; round < 10; round++) {
+      const snap = await db.collection(COLLECTION).limit(maxBatch).get();
+      if (snap.empty) break;
+      const batch = db.batch();
+      for (const d of snap.docs) {
+        batch.delete(d.ref);
+      }
+      await batch.commit();
+      total += snap.size;
+      if (snap.size < maxBatch) break;
+    }
+    return total;
+  },
+};
+
+export function getLocationStore(): LocationStore {
+  return firestoreLocationStore;
+}

@@ -5,43 +5,38 @@ import { Printer } from 'lucide-react';
 const RULES = [
   {
     num: '01',
-    title: 'Wristband & Foldable Flap',
-    text: 'Wear your wristband snugly on your wrist at all times. Keep the QR/backup code tucked behind the foldable flap until cleanly approached outside a Safe Zone. Removing, covering, or damaging it triggers strikes and disqualification.',
+    title: 'Back QR Placement (A5 Placard)',
+    text: 'Wear your A5 BLACKOUT QR placard flat and unobstructed on your outermost upper back — if carrying a backpack, pin it to the back of the backpack with all 4 safety pins. Loose jackets, hair, or slung bags must not cover the QR.',
   },
   {
     num: '02',
-    title: 'No Props, Contact, or Running',
-    text: 'Walk at normal pace only. Zero grabbing, tackling, cornering, blocking doorways, or toy weapons/markers.',
+    title: 'No Wall-Camping or Blocking',
+    text: 'Deliberately pressing your back flat against walls, pillars, or trees to hide your QR — or having friends stand behind you to block — counts as a Compliance Violation (Strike → Removal).',
   },
   {
     num: '03',
-    title: 'No Human Shields or Non-Player Spies',
-    text: 'Friends cannot lock arms or block your badge. Unregistered students may not scout, text locations, or interfere.',
+    title: 'Zero Physical Contact',
+    text: 'Stay stealthy and scan cleanly from behind (~0.5–1.5m). No grabbing shoulders, pulling shirts/bags, running in corridors, or bringing props/weapons.',
   },
   {
     num: '04',
-    title: 'Zero-Tolerance Trackers',
-    text: 'AirTags, Bluetooth/GPS trackers, or snooping in personal bags earn instant disqualification.',
+    title: 'Blackout Wave Manhunt Radar',
+    text: 'Between waves, target locations stay completely dark. When a Blackout Wave triggers, your location lights up live for your assigned hunter until the wave ends — then vanishes again. Move smart, use outdoor cover, and remember last seen paths.',
   },
   {
     num: '05',
-    title: 'Permanent Safe Zones & 5m Buffer',
-    text: 'Classrooms, labs, Gyandan Resource Centre (library), washrooms, medical room, and restricted admin blocks are permanently safe. BOTH FEET INSIDE counts as safe; doorways/stairwells carry a 5m no-ambush buffer.',
+    title: 'No-Entry Safe Zones (Instant Elimination)',
+    text: 'Classrooms, labs, the Gyandan Resource Centre library, and washrooms are strictly OFF-LIMITS during active play. Having a verified GPS fix inside them triggers immediate elimination. For washroom or medical emergencies, ask a Marshal for a temporary 10-minute exemption first.',
   },
   {
     num: '06',
-    title: 'Camping & Blackout Wave Check-Ins',
-    text: 'Every Blackout Wave requires an outdoor checkpoint scan (+ live rotating PIN if stationed). Missing 1 wave exposes your broad sector; missing 2 consecutive waves risks disqualification.',
+    title: 'Zero-Tolerance Tech Rules',
+    text: 'Live camera scan only (no zoomed photo-of-screen scanning, no AirTags/Bluetooth/GPS trackers, no account sharing, and no probing the web app). Violations earn instant DQ.',
   },
   {
     num: '07',
-    title: 'Dead-Phone Rule',
-    text: "Eliminations verify strictly on the hunter's phone — a target's dead battery or Airplane Mode does NOT block a valid physical scan or backup code entry.",
-  },
-  {
-    num: '08',
-    title: 'Disputes, Kill-Farming & Fair Play',
-    text: 'Disputes never pause the entire game. Deliberately throwing tags to farm Top Hunter disqualifies both players from awards. Probing, scripting, or attacking the web app earns instant DQ.',
+    title: 'Dead-Phone & Fair Play Rule',
+    text: "Eliminations verify strictly on the hunter's phone — a target's dead battery does not block a valid back QR scan. Disputes never pause the whole game. Deliberately throwing tags to farm Top Hunter disqualifies both players.",
   },
 ];
 

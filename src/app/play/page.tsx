@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -9,15 +9,22 @@ import {
   Award,
   CheckCircle2,
   Clock,
+  Crosshair,
   Flag,
   Loader2,
   MapPin,
+  Navigation,
   PauseCircle,
+  Radar,
   Radio,
   ScanLine,
   Shield,
   ShieldAlert,
+  Smartphone,
+  Sun,
   Trophy,
+  Volume2,
+  VolumeX,
   WifiOff,
   X,
 } from 'lucide-react';
@@ -27,26 +34,46 @@ import { EliminationDrawer } from '@/components/EliminationDrawer';
 import { SectorMapSvg } from '@/components/SectorMapSvg';
 import { ReportBadgeSheet } from '@/components/ReportBadgeSheet';
 import { ComplianceWarningModal } from '@/components/ComplianceWarningModal';
+import { TacticalRadarMap, type RadarMarker } from '@/components/TacticalRadarMap';
+import { RestrictedLockOverlay } from '@/components/RestrictedLockOverlay';
+import { StoryDossierModal } from '@/components/StoryDossierModal';
+import { ScreenEdgePulse } from '@/components/ScreenEdgePulse';
+import { SensoryControlSheet } from '@/components/SensoryControlSheet';
 import {
   useAuthUser,
   useOnlineStatus,
   usePrivatePlayerStream,
   usePublicGameStream,
 } from '@/hooks/useRealtimeGame';
+import { usePlayerGps } from '@/hooks/usePlayerGps';
+import { usePlayerSensory } from '@/hooks/usePlayerSensory';
 import { useServerClock } from '@/hooks/useServerClock';
 import { apiFetch, type ApiFetchError } from '@/lib/api-client';
+import { bearingDegrees, cardinalDirection, haversineMeters } from '@/lib/geo-math';
 import { cn, formatCountdown, formatTimeIST } from '@/lib/cn';
 import { DISPUTE_WINDOW_MS } from '@/lib/constants';
-import type { DisputeReason } from '@/types/game';
+import type {
+  DisputeReason,
+  PlayerDossierPayload,
+  PlayerRestrictionInfo,
+} from '@/types/game';
 
 export default function PlayPage() {
   const router = useRouter();
   const online = useOnlineStatus();
   const { user, loading: authLoading } = useAuthUser();
-  const { gameState, sectors, events, connected } = usePublicGameStream(15);
+  const { gameState, sectors, geoZones, events, connected } = usePublicGameStream(15);
   const { player, loading: playerLoading } = usePrivatePlayerStream(user?.uid);
-  const { nowMs } = useServerClock(gameState?.serverTimeMs);
+  const { nowMs, offsetMs, syncErrorMs, resyncClock } = useServerClock(gameState?.serverTimeMs);
+  const { prefs: sensoryPrefs, updatePrefs: updateSensoryPrefs, preRollRemainingMs } =
+    usePlayerSensory({
+      gameState,
+      player,
+      clockOffsetMs: offsetMs,
+    });
+  const [sensoryOpen, setSensoryOpen] = useState(false);
 
+  const [hudView, setHudView] = useState<'TARGET' | 'RADAR'>('TARGET');
   const [drawerMode, setDrawerMode] = useState<'TAG' | 'CHECKPOINT' | null>(null);
   const [safeZonesOpen, setSafeZonesOpen] = useState(false);
   const [reportSheetOpen, setReportSheetOpen] = useState(false);
@@ -55,12 +82,274 @@ export default function PlayPage() {
   const [disputeReason, setDisputeReason] = useState<DisputeReason>('SAFE_ZONE');
   const [disputeNote, setDisputeNote] = useState('');
   const [disputeBusy, setDisputeBusy] = useState(false);
+  const [wakeLockOn, setWakeLockOn] = useState(false);
+  const [localRestriction, setLocalRestriction] = useState<PlayerRestrictionInfo | null>(null);
+  const [dossierOpen, setDossierOpen] = useState(false);
+  const [dossierData, setDossierData] = useState<PlayerDossierPayload | null>(null);
+  const [dossierBusy, setDossierBusy] = useState(false);
+
+  const openMyDossier = async () => {
+    setDossierBusy(true);
+    try {
+      const res = await apiFetch<{ ok: true; dossier: PlayerDossierPayload }>(
+        '/api/play/dossier',
+        { requireAuth: true }
+      );
+      setDossierData(res.dossier);
+      setDossierOpen(true);
+    } catch (err) {
+      const e = err as ApiFetchError;
+      showToast(e.message || 'Dossier unlocks after elimination or game end.', 'err');
+    } finally {
+      setDossierBusy(false);
+    }
+  };
+  const [targetLoc, setTargetLoc] = useState<{
+    mode: string;
+    lat?: number | null;
+    lng?: number | null;
+    accuracyMeters?: number | null;
+    fuzzRadiusMeters?: number;
+    updatedAtMs?: number | null;
+    isOnHold?: boolean;
+    publicCode?: string;
+    displayName?: string;
+  } | null>(null);
+  const [revealPoints, setRevealPoints] = useState<
+    Array<{
+      ephemId: string;
+      lat: number;
+      lng: number;
+      accuracyMeters: number;
+      isRestricted: boolean;
+      isSelf: boolean;
+      isTarget: boolean;
+      publicCode?: string;
+    }>
+  >([]);
   const [toast, setToast] = useState<{ text: string; kind: 'ok' | 'err' } | null>(null);
 
-  const showToast = (text: string, kind: 'ok' | 'err' = 'ok') => {
+  const showToast = useCallback((text: string, kind: 'ok' | 'err' = 'ok') => {
     setToast({ text, kind });
     setTimeout(() => setToast(null), 4000);
-  };
+  }, []);
+
+  const waveActiveFlag = gameState?.activeWave?.status === 'ACTIVE';
+  const waveEndingSoon =
+    waveActiveFlag &&
+    Boolean(gameState?.activeWave?.endsAtMs) &&
+    gameState!.activeWave!.endsAtMs - nowMs <= 20_000 &&
+    gameState!.activeWave!.endsAtMs - nowMs > 0;
+
+  const handleRestrictionChange = useCallback(
+    (isRestr: boolean, restr: PlayerRestrictionInfo | null) => {
+      setLocalRestriction(isRestr ? restr : null);
+    },
+    []
+  );
+
+  const gps = usePlayerGps({
+    enabled: Boolean(user && player && player.status === 'ALIVE'),
+    gpsConfig: gameState?.gpsPublicConfig,
+    waveEndingSoon,
+    onRestrictionChange: handleRestrictionChange,
+  });
+
+  // Sync Wake Lock toggle
+  useEffect(() => {
+    if (!wakeLockOn) return;
+    let wl: { release: () => Promise<void> } | null = null;
+    const nav = navigator as Navigator & {
+      wakeLock?: { request: (type: 'screen') => Promise<{ release: () => Promise<void> }> };
+    };
+    nav.wakeLock?.request('screen').then((lock) => {
+      wl = lock;
+    }).catch(() => undefined);
+    return () => {
+      void wl?.release().catch(() => undefined);
+    };
+  }, [wakeLockOn]);
+
+  const gpsMode = gameState?.gpsPublicConfig?.hunterVisibilityMode ?? 'WAVE_ONLY_LIVE';
+  const isWaveRadarLive =
+    waveActiveFlag &&
+    Boolean(gameState?.activeWave?.endsAtMs) &&
+    nowMs >= (gameState?.activeWave?.startedAtMs ?? 0) &&
+    nowMs <= (gameState?.activeWave?.endsAtMs ?? 0) + (gameState?.gpsPublicConfig?.waveEndLastPinGraceSeconds ?? 0) * 1000;
+  const shouldPollTarget =
+    gpsMode === 'ALWAYS_LIVE_TARGET' || (gpsMode === 'WAVE_ONLY_LIVE' && isWaveRadarLive);
+  const refreshMs = Math.max(5, gameState?.gpsPublicConfig?.waveRadarRefreshSeconds ?? 10) * 1000;
+  const prevWaveLiveRef = useRef<{ live: boolean }>({ live: false });
+
+  // Instant client-side target wipe the millisecond the wave ends!
+  useEffect(() => {
+    if (gpsMode === 'WAVE_ONLY_LIVE') {
+      if (prevWaveLiveRef.current.live && !isWaveRadarLive) {
+        setTargetLoc(null);
+        if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+          navigator.vibrate([40, 60, 40]);
+        }
+        showToast('SIGNAL LOST — Target vanished. Signals dark.', 'err');
+      }
+      prevWaveLiveRef.current.live = isWaveRadarLive;
+      if (!isWaveRadarLive) {
+        setTargetLoc(null);
+      }
+    }
+  }, [gpsMode, isWaveRadarLive, showToast]);
+
+  // Poll assigned target GPS strictly while allowed (0 polling during dark periods!)
+  useEffect(() => {
+    if (
+      hudView !== 'RADAR' ||
+      !shouldPollTarget ||
+      !user ||
+      !player ||
+      player.status !== 'ALIVE' ||
+      player.isRestricted
+    ) {
+      return;
+    }
+    let cancelled = false;
+    const loadTarget = async () => {
+      try {
+        const res = await apiFetch<{
+          ok: true;
+          mode: string;
+          target?: {
+            lat?: number | null;
+            lng?: number | null;
+            accuracyMeters?: number | null;
+            fuzzRadiusMeters?: number;
+            updatedAtMs?: number | null;
+            isOnHold?: boolean;
+            publicCode?: string;
+            displayName?: string;
+          };
+        }>('/api/play/target-location', { requireAuth: true });
+        if (!cancelled) {
+          if (res.mode === 'HIDDEN_DARK' || res.mode === 'HIDDEN_RESTRICTED') {
+            setTargetLoc(null);
+          } else {
+            setTargetLoc(res.target ? { mode: res.mode, ...res.target } : { mode: res.mode });
+          }
+        }
+      } catch {
+        // ignore transient network errors
+      }
+    };
+    void loadTarget();
+    const id = setInterval(() => void loadTarget(), refreshMs);
+    return () => {
+      cancelled = true;
+      clearInterval(id);
+    };
+  }, [hudView, shouldPollTarget, refreshMs, user, player]);
+
+  // Automatic Wave Reveal snapshot fetch & immediate wipe at 0.0s
+  const activeReveal = gameState?.activeReveal;
+  const revealRemainingMs = activeReveal ? Math.max(0, activeReveal.expiresAtMs - nowMs) : 0;
+  const revealActive = Boolean(activeReveal && revealRemainingMs > 0);
+
+  useEffect(() => {
+    if (!revealActive || !activeReveal?.revealId || !user || !player) {
+      setRevealPoints([]);
+      return;
+    }
+    let cancelled = false;
+    apiFetch<{ points: typeof revealPoints }>('/api/play/reveal', { requireAuth: true })
+      .then((res) => {
+        if (!cancelled) setRevealPoints(res.points);
+      })
+      .catch(() => {
+        if (!cancelled) setRevealPoints([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [revealActive, activeReveal?.revealId, user, player]);
+
+  const radarMarkers: RadarMarker[] = useMemo(() => {
+    const out: RadarMarker[] = [];
+    if (revealActive && revealPoints.length > 0) {
+      for (const pt of revealPoints) {
+        out.push({
+          id: `rev-${pt.ephemId}`,
+          lat: pt.lat,
+          lng: pt.lng,
+          radius: pt.isSelf || pt.isTarget ? 8 : 5,
+          color: pt.isSelf
+            ? '#10B981'
+            : pt.isTarget
+              ? '#EF4444'
+              : pt.isRestricted
+                ? '#DC2626'
+                : '#A1A1AA',
+          label: pt.isSelf
+            ? 'YOU'
+            : pt.isTarget
+              ? 'HUNT'
+              : pt.publicCode
+                ? pt.publicCode
+                : undefined,
+          pulse: pt.isTarget || pt.isSelf,
+        });
+      }
+      return out;
+    }
+    if (gps.lat !== null && gps.lng !== null) {
+      out.push({
+        id: 'self',
+        lat: gps.lat,
+        lng: gps.lng,
+        color: '#10B981',
+        radius: 8,
+        accuracyMeters: gps.accuracyMeters ?? undefined,
+        label: 'YOU',
+        pulse: true,
+      });
+    }
+    if (
+      (targetLoc?.mode === 'LIVE_TARGET' || targetLoc?.mode === 'LIVE_TARGET_WAVE') &&
+      !targetLoc.isOnHold &&
+      targetLoc.lat !== null &&
+      targetLoc.lat !== undefined &&
+      targetLoc.lng !== null &&
+      targetLoc.lng !== undefined &&
+      (gpsMode !== 'WAVE_ONLY_LIVE' || isWaveRadarLive)
+    ) {
+      out.push({
+        id: 'hunt-target',
+        lat: targetLoc.lat,
+        lng: targetLoc.lng,
+        color: '#EF4444',
+        radius: 9,
+        fuzzRadiusMeters: targetLoc.fuzzRadiusMeters || undefined,
+        label: `TARGET • ${targetLoc.publicCode || ''}`,
+        pulse: true,
+      });
+    }
+    return out;
+  }, [revealActive, revealPoints, gps.lat, gps.lng, gps.accuracyMeters, targetLoc, gpsMode, isWaveRadarLive]);
+
+  const targetDistBearing = useMemo(() => {
+    if (
+      gps.lat === null ||
+      gps.lng === null ||
+      !targetLoc?.lat ||
+      !targetLoc?.lng ||
+      targetLoc.isOnHold
+    ) {
+      return null;
+    }
+    const dist = Math.round(
+      haversineMeters({ lat: gps.lat, lng: gps.lng }, { lat: targetLoc.lat, lng: targetLoc.lng })
+    );
+    const dir = cardinalDirection(
+      bearingDegrees({ lat: gps.lat, lng: gps.lng }, { lat: targetLoc.lat, lng: targetLoc.lng })
+    );
+    return { dist, dir };
+  }, [gps.lat, gps.lng, targetLoc]);
 
   const handleSelfSectorReport = async (sectorId: string) => {
     try {
@@ -104,7 +393,16 @@ export default function PlayPage() {
         <span className="font-mono text-xs uppercase tracking-[0.2em]">
           Syncing Secure HUD...
         </span>
-      </main>
+        <ScreenEdgePulse />
+      <SensoryControlSheet
+        open={sensoryOpen}
+        onClose={() => setSensoryOpen(false)}
+        prefs={sensoryPrefs}
+        onUpdatePrefs={updateSensoryPrefs}
+        syncErrorMs={syncErrorMs}
+        onResyncClock={resyncClock}
+      />
+    </main>
     );
   }
 
@@ -122,7 +420,16 @@ export default function PlayPage() {
         >
           Go to Check-In Gate
         </button>
-      </main>
+        <ScreenEdgePulse />
+      <SensoryControlSheet
+        open={sensoryOpen}
+        onClose={() => setSensoryOpen(false)}
+        prefs={sensoryPrefs}
+        onUpdatePrefs={updateSensoryPrefs}
+        syncErrorMs={syncErrorMs}
+        onResyncClock={resyncClock}
+      />
+    </main>
     );
   }
 
@@ -140,10 +447,22 @@ export default function PlayPage() {
   const clockCritical = activeClockMs !== null && activeClockMs > 0 && activeClockMs < 120_000;
 
   const canFileDispute =
-    player.status === 'ELIMINATED' &&
+    (player.status === 'ELIMINATED' ||
+      (player.status === 'DISQUALIFIED' &&
+        (player.recap?.eliminationReason === 'SAFE_ZONE_VIOLATION' ||
+          player.recap?.eliminationReason === 'RED_ZONE_ELIMINATION'))) &&
     !player.activeDisputeId &&
     player.recap?.eliminatedAtMs &&
     nowMs - player.recap.eliminatedAtMs <= DISPUTE_WINDOW_MS;
+
+  const isZoneElim =
+    player.recap?.eliminationReason === 'SAFE_ZONE_VIOLATION' ||
+    player.recap?.eliminationReason === 'RED_ZONE_ELIMINATION';
+
+  const exemptRemainingMs =
+    player.safeZoneExemptUntilMs && player.safeZoneExemptUntilMs > nowMs
+      ? player.safeZoneExemptUntilMs - nowMs
+      : 0;
 
   const targetPingSectorId = player.target?.lastKnownPing?.sectorId ?? null;
   const badgeStrikes = player.badgeStrikes ?? 0;
@@ -198,9 +517,37 @@ export default function PlayPage() {
             </span>
             <button
               type="button"
+              onClick={() => setSensoryOpen(true)}
+              aria-label="Open Sound and Haptics settings"
+              className={cn(
+                'relative flex h-11 min-w-[44px] items-center justify-center gap-1 border px-2 font-mono text-[9px] font-bold uppercase tracking-wider',
+                sensoryPrefs.mode === 'SOUND_AND_HAPTICS'
+                  ? 'border-amber-signal bg-amber-signal/15 text-amber-bright'
+                  : sensoryPrefs.mode === 'HAPTICS_ONLY'
+                    ? 'border-hairline-active bg-carbon text-ink'
+                    : 'border-hairline bg-obsidian text-muted'
+              )}
+            >
+              {sensoryPrefs.mode === 'SOUND_AND_HAPTICS' ? (
+                <Volume2 className="h-3.5 w-3.5" />
+              ) : sensoryPrefs.mode === 'HAPTICS_ONLY' ? (
+                <Smartphone className="h-3.5 w-3.5" />
+              ) : (
+                <VolumeX className="h-3.5 w-3.5" />
+              )}
+              <span className="hidden sm:inline">
+                {sensoryPrefs.mode === 'SOUND_AND_HAPTICS'
+                  ? 'AUDIO'
+                  : sensoryPrefs.mode === 'HAPTICS_ONLY'
+                    ? 'VIB'
+                    : 'MUTE'}
+              </span>
+            </button>
+            <button
+              type="button"
               onClick={() => setSafeZonesOpen(true)}
               aria-label="Open Safe Zones list"
-              className="flex h-8 w-8 items-center justify-center border border-emerald-signal/40 bg-emerald-signal/10 text-emerald-bright hover:border-emerald-signal"
+              className="flex h-11 w-11 items-center justify-center border border-emerald-signal/40 bg-emerald-signal/10 text-emerald-bright hover:border-emerald-signal"
             >
               <Shield className="h-3.5 w-3.5" />
             </button>
@@ -229,6 +576,13 @@ export default function PlayPage() {
           )}
         >
           {gameState.announcement.text}
+        </div>
+      )}
+
+      {/* Active Safe Zone Temp Exemption Strip */}
+      {exemptRemainingMs > 0 && player.status === 'ALIVE' && (
+        <div className="border-b border-amber-signal bg-amber-signal/20 px-4 py-1.5 text-center font-mono text-[10px] font-bold uppercase tracking-[0.16em] text-amber-bright">
+          TEMP EXEMPT — {formatCountdown(exemptRemainingMs)} LEFT (TAGGING DISABLED)
         </div>
       )}
 
@@ -363,9 +717,18 @@ export default function PlayPage() {
               </div>
             )}
 
+            <button
+              type="button"
+              disabled={dossierBusy}
+              onClick={() => void openMyDossier()}
+              className="touch-target mt-4 flex w-full items-center justify-center gap-2 bg-crimson px-4 py-3 font-mono text-xs font-bold uppercase tracking-[0.18em] text-ink hover:bg-crimson-bright disabled:opacity-40"
+            >
+              {dossierBusy ? 'Loading Dossier...' : 'Download My Story Dossier'}
+            </button>
+
             <Link
               href="/display"
-              className="touch-target mt-4 flex w-full items-center justify-center border border-hairline-active bg-carbon font-mono text-xs uppercase tracking-[0.16em] text-ink hover:border-ink"
+              className="touch-target mt-2.5 flex w-full items-center justify-center border border-hairline-active bg-carbon font-mono text-xs uppercase tracking-[0.16em] text-ink hover:border-ink"
             >
               View Full Public Board
             </Link>
@@ -398,7 +761,17 @@ export default function PlayPage() {
             )}
 
             {phase === 'HEAD_START' && (
-              <TargetCard target={player.target} isHeadStart />
+              <>
+                <TargetCard target={player.target} isHeadStart />
+                <button
+                  type="button"
+                  onClick={() => setSensoryOpen(true)}
+                  className="flex h-11 w-full items-center justify-center gap-2 border border-amber-signal/60 bg-amber-signal/10 font-mono text-[10px] font-bold uppercase tracking-[0.16em] text-amber-bright hover:bg-amber-signal/20"
+                >
+                  <Volume2 className="h-3.5 w-3.5" />
+                  Enable Sound / Haptics &amp; Sync Test
+                </button>
+              </>
             )}
 
             <SectorMapSvg
@@ -416,43 +789,242 @@ export default function PlayPage() {
           phase !== 'ENDED' &&
           player.status === 'ALIVE' && (
             <>
+              {/* Previous target eliminated notice (zero raw coords) */}
+              {player.targetEliminatedNotice && (
+                <div className="border border-amber-signal/60 bg-amber-signal/10 px-3.5 py-2 text-center font-mono text-[10px] font-semibold uppercase tracking-[0.1em] text-amber-bright">
+                  {player.targetEliminatedNotice}
+                </div>
+              )}
+
+              {/* Active Blackout Wave Manhunt Banner (handles Pre-Roll vs Live!) */}
+              {waveActiveFlag && preRollRemainingMs > 0 ? (
+                <div className="border border-amber-signal bg-amber-signal/20 px-3.5 py-3 text-center">
+                  <p className="tabular font-mono text-sm font-bold uppercase tracking-[0.18em] text-amber-bright animate-pulse">
+                    WAVE #{gameState?.activeWave?.waveNumber} IN {(preRollRemainingMs / 1000).toFixed(1)}s
+                  </p>
+                  <p className="mt-1 font-mono text-[10px] uppercase tracking-[0.12em] text-ink">
+                    BRACE — TARGET RADAR &amp; HORN SYNCING...
+                  </p>
+                </div>
+              ) : waveActiveFlag ? (
+                <div className="border border-crimson bg-crimson/15 px-3.5 py-2.5 text-center">
+                  <p className="font-mono text-[11px] font-bold uppercase tracking-[0.14em] text-crimson-bright">
+                    BLACKOUT WAVE #{gameState?.activeWave?.waveNumber} LIVE — TARGET SIGNAL ACTIVE ({formatCountdown(waveRemainingMs)})
+                  </p>
+                  <p className="mt-1 font-mono text-[10px] font-semibold uppercase tracking-[0.1em] text-amber-bright">
+                    YOUR LOCATION IS EXPOSED TO YOUR HUNTER. MOVE.
+                  </p>
+                  {hudView !== 'RADAR' && (
+                    <button
+                      type="button"
+                      onClick={() => setHudView('RADAR')}
+                      className="mt-2 border border-ink bg-ink px-4 py-1.5 font-mono text-[10px] font-bold uppercase tracking-wider text-obsidian"
+                    >
+                      Open Radar
+                    </button>
+                  )}
+                </div>
+              ) : null}
+
+              {/* Dark Period Signal Status */}
+              {!waveActiveFlag && gpsMode === 'WAVE_ONLY_LIVE' && hudView === 'RADAR' && (
+                <div className="border border-hairline-active bg-graphite px-3.5 py-2 text-center font-mono text-[10px] font-semibold uppercase tracking-[0.16em] text-titanium">
+                  {gameState?.nextWaveScheduledAtMs && gameState.nextWaveScheduledAtMs > nowMs
+                    ? `SIGNALS DARK — NEXT WAVE IN ${formatCountdown(gameState.nextWaveScheduledAtMs - nowMs)}`
+                    : 'SIGNALS DARK — TARGET HIDDEN UNTIL NEXT WAVE'}
+                </div>
+              )}
+
+              {/* Live Global Reveal Countdown Ribbon */}
+              {revealActive && (
+                <div className="border border-amber-signal bg-amber-signal/20 px-3.5 py-2.5 text-center font-mono text-[11px] font-bold uppercase tracking-[0.16em] text-amber-bright">
+                  <Radar className="mr-1.5 inline h-3.5 w-3.5 animate-pulse" />
+                  GLOBAL REVEAL — {(revealRemainingMs / 1000).toFixed(1)}s
+                  {activeReveal?.restrictedCount
+                    ? ` • ${activeReveal.restrictedCount} RESTRICTED IN RED ZONES`
+                    : ''}
+                </div>
+              )}
+
+              {/* Red Zone Warning Debounce Notice */}
+              {gps.redZoneWarning && !player.isRestricted && (
+                <div className="border border-crimson bg-crimson/15 px-3.5 py-2 text-center font-mono text-[10px] font-bold uppercase text-crimson-bright">
+                  RED ZONE WARNING ({gps.redZoneWarning.hitCount}/{gps.redZoneWarning.hitsRequired}) — Walk ~
+                  {gps.redZoneWarning.exitDistanceMeters}m {gps.redZoneWarning.exitCardinal} out of{' '}
+                  {gps.redZoneWarning.zoneName}
+                </div>
+              )}
+
+              {/* GPS Status + Wake Lock + TARGET / RADAR Segmented Switch */}
+              <div className="flex items-center justify-between gap-2">
+                <div className="grid flex-1 grid-cols-2 border border-hairline bg-graphite p-0.5 font-mono text-[10px] font-semibold uppercase tracking-[0.14em]">
+                  <button
+                    type="button"
+                    onClick={() => setHudView('TARGET')}
+                    className={cn(
+                      'flex items-center justify-center gap-1.5 py-2 transition',
+                      hudView === 'TARGET' ? 'bg-ink text-obsidian' : 'text-muted'
+                    )}
+                  >
+                    <Crosshair className="h-3.5 w-3.5" />
+                    Target
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setHudView('RADAR')}
+                    className={cn(
+                      'flex items-center justify-center gap-1.5 py-2 transition',
+                      hudView === 'RADAR' || revealActive ? 'bg-crimson text-ink' : 'text-muted'
+                    )}
+                  >
+                    <Radar className="h-3.5 w-3.5" />
+                    Radar
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setWakeLockOn((v) => !v)}
+                  aria-label="Toggle keep screen awake"
+                  className={cn(
+                    'flex h-9 items-center gap-1 border px-2.5 font-mono text-[9px] uppercase',
+                    wakeLockOn
+                      ? 'border-emerald-signal bg-emerald-signal/15 text-emerald-bright'
+                      : 'border-hairline bg-graphite text-muted'
+                  )}
+                >
+                  <Sun className="h-3 w-3" />
+                  Awake
+                </button>
+              </div>
+
+              <div className="flex items-center justify-between font-mono text-[10px]">
+                <span
+                  className={cn(
+                    'uppercase tracking-wider',
+                    gps.state === 'OK'
+                      ? 'text-emerald-bright'
+                      : gps.state === 'LOW_ACCURACY'
+                        ? 'text-amber-bright'
+                        : gps.state === 'PERMISSION_DENIED' || gps.state === 'INSECURE_CONTEXT'
+                          ? 'text-crimson-bright'
+                          : 'text-muted'
+                  )}
+                >
+                  {gps.state === 'OK'
+                    ? `GPS ±${gps.accuracyMeters}m`
+                    : gps.state === 'LOW_ACCURACY'
+                      ? `LOW ACCURACY ±${gps.accuracyMeters}m`
+                      : gps.state === 'PERMISSION_DENIED'
+                        ? 'GPS OFF — ALLOW LOCATION'
+                        : gps.state === 'INSECURE_CONTEXT'
+                          ? 'GPS REQUIRES HTTPS'
+                          : 'GPS ACQUIRING...'}
+                </span>
+                {targetDistBearing && (
+                  <span className="tabular text-crimson-bright">
+                    <Navigation className="mr-1 inline h-3 w-3" />
+                    {targetDistBearing.dist}m {targetDistBearing.dir}
+                  </span>
+                )}
+              </div>
+
+              {gps.errorHint && (
+                <div className="border border-amber-signal/50 bg-amber-signal/10 p-2.5 text-[11px] text-amber-bright">
+                  {gps.errorHint}
+                </div>
+              )}
+
               {phase === 'FINALE_1V1' && (
                 <div className="border border-crimson/60 bg-crimson/10 px-3.5 py-2.5 text-center font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-crimson-bright">
                   Active open-boundary showdown — hiding behind structures or stalling outside the taped hub forfeits the match.
                 </div>
               )}
-              <TargetCard
-                target={player.target}
-                onReportBadge={() => setReportSheetOpen(true)}
-                reportDisabledReason={reportDisabledReason}
-              />
 
-              {/* Compact Interactive Campus Sector Schematic */}
-              <div className="flex flex-col gap-2">
-                <div className="flex items-center justify-between">
-                  <span className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted">
-                    Outdoor Sectors
-                  </span>
-                  <span className="flex items-center gap-1 font-mono text-[10px] text-titanium">
-                    <MapPin className="h-3 w-3" />
-                    {player.currentSectorName || 'Tap sector to check in'}
-                  </span>
+              {(hudView === 'RADAR' || revealActive) ? (
+                <div className="flex flex-col gap-2">
+                  {(player.hunterViewTargetHold || targetLoc?.isOnHold) && !revealActive && (
+                    <div className="border border-amber-signal bg-amber-signal/15 px-3 py-2 text-center font-mono text-[10px] font-bold uppercase tracking-wider text-amber-bright">
+                      TARGET ON HOLD — EVENT CONTROL
+                    </div>
+                  )}
+                  <TacticalRadarMap
+                    center={{
+                      lat:
+                        gps.lat ??
+                        gameState?.gpsPublicConfig?.campusCenter.lat ??
+                        26.82,
+                      lng:
+                        gps.lng ??
+                        gameState?.gpsPublicConfig?.campusCenter.lng ??
+                        75.86,
+                    }}
+                    zoom={gameState?.gpsPublicConfig?.campusCenter.defaultZoom ?? 17}
+                    zones={geoZones}
+                    sectors={sectors}
+                    markers={radarMarkers}
+                    safeZonePolicy={
+                      gameState?.gpsPublicConfig?.safeZonePolicy ?? 'ELIMINATE_IMMEDIATELY'
+                    }
+                    className="h-[380px] w-full"
+                  />
+                  <div className="flex items-center justify-between font-mono text-[9px] uppercase text-muted">
+                    <span>
+                      {targetLoc?.mode === 'STALE'
+                        ? 'TARGET GPS STALE'
+                        : targetLoc?.updatedAtMs
+                          ? `TARGET UPDATED ${Math.max(0, Math.round((nowMs - targetLoc.updatedAtMs) / 1000))}s AGO`
+                          : targetLoc?.mode === 'SECTOR_PING_ONLY'
+                            ? 'SECTOR PING MODE'
+                            : 'HUNT RADAR ACTIVE'}
+                    </span>
+                    <span className="flex items-center gap-2">
+                      <span className="text-emerald-bright">● YOU</span>
+                      <span className="text-crimson-bright">● HUNT</span>
+                    </span>
+                  </div>
                 </div>
-                <SectorMapSvg
-                  sectors={sectors}
-                  highlightSectorId={player.currentSectorId}
-                  pingSectorId={targetPingSectorId}
-                  lastEventSectorId={gameState?.lastEventSectorId}
-                  lastEventAtMs={gameState?.lastEventAtMs}
-                  nowMs={nowMs}
-                  compact
-                  onSelectSector={(s) => void handleSelfSectorReport(s.id)}
-                  className="aspect-[5/3]"
-                />
-                <p className="text-center font-mono text-[10px] uppercase tracking-wider text-muted">
-                  Optional: Tap your current outdoor sector to self-report location
-                </p>
-              </div>
+              ) : (
+                <>
+                  {(player.hunterViewTargetHold || targetLoc?.isOnHold) && (
+                    <div className="border border-amber-signal bg-amber-signal/15 px-3 py-2 text-center font-mono text-[10px] font-bold uppercase tracking-wider text-amber-bright">
+                      TARGET ON HOLD — EVENT CONTROL
+                    </div>
+                  )}
+                  <TargetCard
+                    target={player.target}
+                    onReportBadge={() => setReportSheetOpen(true)}
+                    reportDisabledReason={reportDisabledReason}
+                  />
+
+                  {/* Compact Interactive Campus Sector Schematic */}
+                  <div className="flex flex-col gap-2">
+                    <div className="flex items-center justify-between">
+                      <span className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted">
+                        Outdoor Sectors
+                      </span>
+                      <span className="flex items-center gap-1 font-mono text-[10px] text-titanium">
+                        <MapPin className="h-3 w-3" />
+                        {player.currentSectorName || 'Tap sector to check in'}
+                      </span>
+                    </div>
+                    <SectorMapSvg
+                      sectors={sectors}
+                      highlightSectorId={player.currentSectorId}
+                      pingSectorId={targetPingSectorId}
+                      lastEventSectorId={gameState?.lastEventSectorId}
+                      lastEventAtMs={gameState?.lastEventAtMs}
+                      nowMs={nowMs}
+                      compact
+                      onSelectSector={(s) => void handleSelfSectorReport(s.id)}
+                      className="aspect-[5/3]"
+                    />
+                    <p className="text-center font-mono text-[10px] uppercase tracking-wider text-muted">
+                      Optional: Tap your current outdoor sector to self-report location
+                    </p>
+                  </div>
+                </>
+              )}
             </>
           )}
 
@@ -463,12 +1035,27 @@ export default function PlayPage() {
               <section className="border border-hairline bg-graphite p-5">
                 <div className="flex items-center justify-between">
                   <span className="font-mono text-[11px] font-semibold uppercase tracking-[0.2em] text-crimson-bright">
-                    {player.status === 'DISQUALIFIED' ? 'DISQUALIFIED' : 'SIGNAL LOST'}
+                    {isZoneElim
+                      ? 'ELIMINATED — SAFE ZONE VIOLATION'
+                      : player.status === 'DISQUALIFIED'
+                        ? 'DISQUALIFIED'
+                        : 'SIGNAL LOST'}
                   </span>
                   <span className="font-mono text-[10px] uppercase tracking-wider text-muted">
                     OBSERVER MODE
                   </span>
                 </div>
+                {isZoneElim && player.recap?.eliminationZoneName && (
+                  <div className="mt-2 border border-crimson/50 bg-crimson/10 px-3 py-2 font-mono text-[10px] text-ink">
+                    ZONE: <strong>{player.recap.eliminationZoneName}</strong>
+                    {player.recap.eliminationAccuracyMeters
+                      ? ` • ACCURACY ±${Math.round(player.recap.eliminationAccuracyMeters)}m`
+                      : ''}
+                    {player.recap.eliminatedAtMs
+                      ? ` • ${formatTimeIST(player.recap.eliminatedAtMs)}`
+                      : ''}
+                  </div>
+                )}
                 <p className="mt-2 text-sm text-titanium">
                   You&apos;re out of the active target loop — watch the finale unfold live below.
                 </p>
@@ -517,14 +1104,27 @@ export default function PlayPage() {
                   canFileDispute && (
                     <button
                       type="button"
-                      onClick={() => setDisputeOpen(true)}
+                      onClick={() => {
+                        setDisputeReason(isZoneElim ? 'SAFE_ZONE_GPS_DRIFT' : 'SAFE_ZONE');
+                        setDisputeOpen(true);
+                      }}
                       className="touch-target mt-4 flex w-full items-center justify-center gap-2 border border-amber-signal/50 bg-amber-signal/10 px-4 py-2.5 font-mono text-[11px] font-semibold uppercase tracking-[0.14em] text-amber-bright hover:bg-amber-signal/20"
                     >
                       <Flag className="h-3.5 w-3.5" />
-                      Flag Rule Dispute (5m Window)
+                      {isZoneElim
+                        ? 'Appeal False GPS Drift (5m Window)'
+                        : 'Flag Rule Dispute (5m Window)'}
                     </button>
                   )
                 )}
+                <button
+                  type="button"
+                  disabled={dossierBusy}
+                  onClick={() => void openMyDossier()}
+                  className="touch-target mt-4 flex w-full items-center justify-center gap-2 bg-ink px-4 py-3 font-mono text-xs font-bold uppercase tracking-[0.16em] text-obsidian hover:bg-titanium disabled:opacity-40"
+                >
+                  {dossierBusy ? 'Generating...' : 'Generate 9:16 Story Card'}
+                </button>
               </section>
 
               <SectorMapSvg
@@ -697,8 +1297,8 @@ export default function PlayPage() {
                   <X className="h-4 w-4" />
                 </button>
               </div>
-              <p className="mt-2 text-xs text-muted">
-                No eliminations may occur inside these areas at any time.
+              <p className="mt-2 text-xs text-amber-bright">
+                No-Entry Safe Zones (Instant Elimination): Classrooms, labs, the Gyandan Resource Centre library, and washrooms are strictly OFF-LIMITS during active play. Having a verified GPS fix inside them triggers immediate elimination. For washroom or medical emergencies, ask a Marshal for a temporary 10-minute exemption first.
               </p>
               <ul className="mt-4 space-y-2 border-t border-hairline pt-3 text-xs text-ink">
                 {(gameState?.safeZones ?? []).map((z, idx) => (
@@ -709,7 +1309,7 @@ export default function PlayPage() {
                 ))}
               </ul>
               <div className="mt-4 border-t border-hairline pt-3 text-[11px] leading-relaxed text-amber-bright">
-                Both feet inside counts as safe; doorways & stairwells carry a 5m no-ambush buffer. Wristbands must stay visible. No human shields, spies, or trackers. Target&apos;s dead phone does not block a hunter&apos;s valid scan.
+                Both feet inside counts as safe; doorways & stairwells carry a 5m no-ambush buffer. Back QR placard must stay flat and unobstructed. No wall-pinning, human shields, spies, or trackers. Target&apos;s dead phone does not block a valid back QR scan.
               </div>
               <p className="mt-2 font-mono text-[10px] uppercase tracking-wider text-muted">
                 Zero running • Zero contact • No props • Disputes never pause the game
@@ -750,6 +1350,7 @@ export default function PlayPage() {
                   onChange={(e) => setDisputeReason(e.target.value as DisputeReason)}
                   className="touch-target border border-hairline-active bg-obsidian px-3 text-xs text-ink"
                 >
+                  <option value="SAFE_ZONE_GPS_DRIFT">False Safe Zone GPS Drift</option>
                   <option value="SAFE_ZONE">Tagged inside Safe Zone</option>
                   <option value="PHYSICAL_CONTACT">Running / physical contact</option>
                   <option value="ACCIDENTAL_SCAN">Accidental / invalid scan</option>
@@ -796,6 +1397,26 @@ export default function PlayPage() {
         onAcknowledged={() => showToast('Warning acknowledged. Keep your badge visible.', 'ok')}
       />
 
+      {/* Full-Screen Red Zone Restriction Overlay */}
+      {(player.isRestricted || localRestriction) &&
+        player.status === 'ALIVE' &&
+        (localRestriction ?? player.restriction) && (
+          <RestrictedLockOverlay
+            restriction={(localRestriction ?? player.restriction)!}
+            onAppealSubmitted={(updated) => {
+              setLocalRestriction(updated);
+              showToast('Release request sent to Marshals.', 'ok');
+            }}
+          />
+        )}
+
+      {/* 9:16 Classified Dossier Story Card Modal */}
+      <StoryDossierModal
+        open={dossierOpen}
+        dossier={dossierData}
+        onClose={() => setDossierOpen(false)}
+      />
+
       {/* Brief Strike Reminder Dialog */}
       <AnimatePresence>
         {strikeInfoOpen && (
@@ -824,7 +1445,7 @@ export default function PlayPage() {
               </div>
               <p className="mt-3 text-xs leading-relaxed text-ink">
                 {player.activeWarning?.message ||
-                  'Keep your wristband worn visibly on your wrist and your QR/code unobstructed at all times.'}
+                  'Keep your A5 back QR placard flat and unobstructed on your outermost upper back (or backpack) at all times.'}
               </p>
               <p className="mt-3 text-[11px] text-muted">
                 Strikes persist for the remainder of the round. A repeat confirmed violation may result in disqualification.
@@ -855,6 +1476,15 @@ export default function PlayPage() {
           </motion.div>
         )}
       </AnimatePresence>
+      <ScreenEdgePulse />
+      <SensoryControlSheet
+        open={sensoryOpen}
+        onClose={() => setSensoryOpen(false)}
+        prefs={sensoryPrefs}
+        onUpdatePrefs={updateSensoryPrefs}
+        syncErrorMs={syncErrorMs}
+        onResyncClock={resyncClock}
+      />
     </main>
   );
 }

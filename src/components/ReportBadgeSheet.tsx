@@ -17,8 +17,9 @@ interface ReportBadgeSheetProps {
 }
 
 const REASONS: ComplianceReason[] = [
-  'WRISTBAND_REMOVED',
-  'QR_COVERED_OR_HIDDEN',
+  'BACK_QR_REMOVED',
+  'BACK_QR_COVERED_OR_BAG',
+  'WALL_PINNING_BLOCK',
   'REFUSED_SCAN',
   'BADGE_TAMPERED',
   'BLOCKING_OR_SHIELD',
@@ -34,7 +35,7 @@ export function ReportBadgeSheet({
   currentSectorId,
   onSuccess,
 }: ReportBadgeSheetProps) {
-  const [reason, setReason] = useState<ComplianceReason>('WRISTBAND_REMOVED');
+  const [reason, setReason] = useState<ComplianceReason>('BACK_QR_REMOVED');
   const [sectorId, setSectorId] = useState(currentSectorId || '');
   const [note, setNote] = useState('');
   const [hasOfflineProof, setHasOfflineProof] = useState(false);
@@ -91,7 +92,7 @@ export function ReportBadgeSheet({
               <div className="flex items-center gap-2 text-amber-bright">
                 <ShieldAlert className="h-4 w-4" />
                 <span className="font-mono text-xs font-semibold uppercase tracking-[0.18em]">
-                  Report Hidden / Tampered Badge
+                  Report Hidden / Tampered Back QR
                 </span>
               </div>
               <button

@@ -9,19 +9,24 @@ import {
 import {
   Activity,
   AlertTriangle,
+  Award,
   CheckCircle2,
   Download,
   ExternalLink,
+  Film,
   Flag,
   GitBranch,
   Layers,
   Loader2,
   Lock,
   LogOut,
+  Map as MapIcon,
   Megaphone,
+  Mic,
   Pause,
   Play,
   Printer,
+  Radar,
   Radio,
   RefreshCw,
   Search,
@@ -40,6 +45,11 @@ import { AnomalyQueueAdmin } from '@/components/AnomalyQueueAdmin';
 import { PrintableBadges } from '@/components/PrintableBadges';
 import { PrintableCheckpoints } from '@/components/PrintableCheckpoints';
 import { PrintableRulesPoster } from '@/components/PrintableRulesPoster';
+import { LiveRadarAdmin } from '@/components/admin/LiveRadarAdmin';
+import { ZonesGpsAdmin } from '@/components/admin/ZonesGpsAdmin';
+import { AwardsAdminPanel } from '@/components/admin/AwardsAdminPanel';
+import { ReplayStudioAdmin } from '@/components/admin/ReplayStudioAdmin';
+import { CasterConfigPanel } from '@/components/admin/CasterConfigPanel';
 import { useAuthUser } from '@/hooks/useRealtimeGame';
 import { useServerClock } from '@/hooks/useServerClock';
 import { apiFetch, getIdTokenOrNull, type ApiFetchError } from '@/lib/api-client';
@@ -62,12 +72,16 @@ import type {
 
 type AdminTab =
   | 'OVERVIEW'
+  | 'RADAR'
+  | 'ZONES'
   | 'LOOP'
   | 'PLAYERS'
   | 'WAVES'
   | 'COMPLIANCE'
   | 'ANOMALIES'
   | 'DISPUTES'
+  | 'AWARDS'
+  | 'REPLAY'
   | 'PRINT'
   | 'DEMO';
 
@@ -111,6 +125,7 @@ export default function AdminPage() {
   const [announceText, setAnnounceText] = useState('');
   const [announceLevel, setAnnounceLevel] = useState<AnnouncementLevel>('INFO');
   const [waveDuration, setWaveDuration] = useState(12);
+  const [wavePreRollSec, setWavePreRollSec] = useState(3);
   const [waveRequirePin, setWaveRequirePin] = useState(false);
   const [waveRotationSec, setWaveRotationSec] = useState(300);
   const [safeZonesDraft, setSafeZonesDraft] = useState('');
@@ -508,6 +523,14 @@ export default function AdminPage() {
 
           <div className="flex items-center gap-2">
             <Link
+              href="/admin/cast"
+              target="_blank"
+              className="inline-flex items-center gap-1.5 border border-amber-signal/60 bg-amber-signal/10 px-3 py-1.5 font-mono text-[10px] uppercase tracking-wider text-amber-bright hover:border-amber-signal"
+            >
+              <Mic className="h-3 w-3" />
+              Caster View
+            </Link>
+            <Link
               href="/display"
               target="_blank"
               className="inline-flex items-center gap-1.5 border border-hairline-active bg-carbon px-3 py-1.5 font-mono text-[10px] uppercase tracking-wider text-ink hover:border-ink"
@@ -541,6 +564,8 @@ export default function AdminPage() {
           {(
             [
               { id: 'OVERVIEW', label: 'Overview', icon: Activity },
+              { id: 'RADAR', label: 'Live Radar', icon: Radar },
+              { id: 'ZONES', label: 'Zones & GPS', icon: MapIcon },
               { id: 'LOOP', label: 'Loop Graph', icon: GitBranch },
               { id: 'PLAYERS', label: `Players (${data?.players.length ?? 0})`, icon: Users },
               { id: 'WAVES', label: 'Waves & Sectors', icon: Layers },
@@ -555,6 +580,8 @@ export default function AdminPage() {
                 icon: AlertTriangle,
               },
               { id: 'DISPUTES', label: `Disputes (${openDisputesCount})`, icon: Flag },
+              { id: 'AWARDS', label: 'Awards', icon: Award },
+              { id: 'REPLAY', label: 'Replay Studio', icon: Film },
               { id: 'PRINT', label: 'Print Studio', icon: Printer },
               { id: 'DEMO', label: 'Demo Mode', icon: Sparkles },
             ] as const
@@ -614,6 +641,35 @@ export default function AdminPage() {
 
       {/* Content */}
       <div className="mx-auto max-w-7xl p-5">
+        {tab === 'RADAR' && (
+          <LiveRadarAdmin
+            sectors={data?.sectors ?? []}
+            onToast={showToast}
+            onRefreshOverview={() => void fetchOverview()}
+          />
+        )}
+
+        {tab === 'AWARDS' && (
+          <AwardsAdminPanel
+            gameState={data?.gameState}
+            players={data?.players ?? []}
+            onToast={showToast}
+            onRefreshOverview={() => void fetchOverview()}
+          />
+        )}
+
+        {tab === 'REPLAY' && (
+          <ReplayStudioAdmin
+            gameState={data?.gameState}
+            onToast={showToast}
+            onRefreshOverview={() => void fetchOverview()}
+          />
+        )}
+
+        {tab === 'ZONES' && (
+          <ZonesGpsAdmin sectors={data?.sectors ?? []} onToast={showToast} />
+        )}
+
         {/* ================= TAB 1: OVERVIEW & PHASE CONTROL ================= */}
         {tab === 'OVERVIEW' && gs && (
           <div className="flex flex-col gap-5">
@@ -636,6 +692,12 @@ export default function AdminPage() {
                 </div>
               ))}
             </div>
+
+            <CasterConfigPanel
+              config={gs.casterConfig}
+              onToast={showToast}
+              onSaved={() => void fetchOverview()}
+            />
 
             <div className="grid gap-5 lg:grid-cols-2">
               {/* Phase State Machine */}
@@ -1107,7 +1169,7 @@ export default function AdminPage() {
                                       apiFetch(`/api/admin/players/${p.playerId}/warn`, {
                                         method: 'POST',
                                         requireAuth: true,
-                                        body: JSON.stringify({ reason: 'WRISTBAND_REMOVED' }),
+                                        body: JSON.stringify({ reason: 'BACK_QR_REMOVED' }),
                                       }),
                                     `Send an anonymous Event Control Strike warning to ${p.displayName}?`
                                   )
@@ -1231,6 +1293,21 @@ export default function AdminPage() {
                   />
                 </label>
 
+                <label className="flex items-center gap-1.5 font-mono text-[10px] uppercase text-muted">
+                  Pre-Roll Sync:
+                  <select
+                    value={wavePreRollSec}
+                    onChange={(e) => setWavePreRollSec(Number(e.target.value))}
+                    className="border border-hairline-active bg-obsidian px-2 py-1 font-mono text-xs text-ink"
+                  >
+                    {[0, 2, 3, 5].map((s) => (
+                      <option key={s} value={s}>
+                        {s}s{s === 3 ? ' (Default)' : ''}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
                 <div className="ml-auto flex flex-wrap gap-2">
                   <button
                     type="button"
@@ -1242,6 +1319,7 @@ export default function AdminPage() {
                           requireAuth: true,
                           body: JSON.stringify({
                             durationMinutes: waveDuration,
+                            preRollSeconds: wavePreRollSec,
                             requireRotatingCode: waveRequirePin,
                             verificationMode: waveRequirePin ? 'PIN_REQUIRED' : 'STATIC_QR_ONLY',
                             pinRotationSeconds: waveRequirePin ? waveRotationSec : 0,
@@ -1799,6 +1877,31 @@ export default function AdminPage() {
                 2. Open /display Tab
               </Link>
 
+              <Link
+                href="/admin/cast"
+                target="_blank"
+                className="flex items-center justify-center gap-2 border border-amber-signal/60 bg-amber-signal/10 py-3 font-mono text-xs font-semibold uppercase tracking-wider text-amber-bright hover:bg-amber-signal hover:text-obsidian"
+              >
+                <Mic className="h-4 w-4" />
+                Open /admin/cast Booth
+              </Link>
+
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() =>
+                  void runAction('Tension Cue Burst', () =>
+                    apiFetch('/api/admin/demo/caster-burst', {
+                      method: 'POST',
+                      requireAuth: true,
+                    })
+                  )
+                }
+                className="border border-crimson/70 bg-crimson/15 py-3 font-mono text-xs font-semibold uppercase tracking-wider text-crimson-bright hover:bg-crimson hover:text-ink disabled:opacity-40"
+              >
+                Fire Tension Cue Burst (2m)
+              </button>
+
               <button
                 type="button"
                 disabled={busy}
@@ -1817,8 +1920,18 @@ export default function AdminPage() {
               </button>
             </div>
 
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
-              {(['TAG', 'WAVE_START', 'WAVE_CLOSE', 'SHRINK_SECTOR', 'BADGE_REPORT'] as const).map((t) => (
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+              {(
+                [
+                  'MANHUNT_WAVE_30S',
+                  'END_WAVE_DARK',
+                  'MOVE_PLAYERS',
+                  'REVEAL_SWEEP',
+                  'SAFE_ZONE_ELIMINATE',
+                  'TAG',
+                  'BADGE_REPORT',
+                ] as const
+              ).map((t) => (
                 <button
                   key={t}
                   type="button"
@@ -1833,15 +1946,33 @@ export default function AdminPage() {
                     )
                   }
                   className={cn(
-                    'border py-2 font-mono text-[10px] uppercase tracking-wider hover:border-ink hover:text-ink',
-                    t === 'BADGE_REPORT'
-                      ? 'border-amber-signal/60 bg-amber-signal/10 text-amber-bright'
-                      : 'border-hairline-active bg-carbon text-titanium'
+                    'border py-2.5 font-mono text-[10px] font-semibold uppercase tracking-wider hover:border-ink hover:text-ink',
+                    t === 'MANHUNT_WAVE_30S' || t === 'SAFE_ZONE_ELIMINATE'
+                      ? 'border-crimson bg-crimson/20 text-crimson-bright'
+                      : t === 'END_WAVE_DARK' || t === 'REVEAL_SWEEP' || t === 'BADGE_REPORT'
+                        ? 'border-amber-signal/60 bg-amber-signal/10 text-amber-bright'
+                        : 'border-hairline-active bg-carbon text-titanium'
                   )}
                 >
-                  {t === 'BADGE_REPORT' ? 'Badge Report' : t.replace('_', ' ')}
+                  {t === 'MANHUNT_WAVE_30S'
+                    ? 'Launch 30s Manhunt Wave'
+                    : t === 'END_WAVE_DARK'
+                      ? 'End Wave (Go Dark)'
+                      : t === 'MOVE_PLAYERS'
+                        ? 'Move Players'
+                        : t === 'REVEAL_SWEEP'
+                          ? '10s Global Reveal'
+                          : t === 'SAFE_ZONE_ELIMINATE'
+                            ? 'Safe Zone Elim'
+                            : t === 'BADGE_REPORT'
+                              ? 'Back QR Report'
+                              : 'Simulate Tag'}
                 </button>
               ))}
+            </div>
+
+            <div className="border border-amber-signal/50 bg-amber-signal/10 px-4 py-3 font-mono text-[11px] leading-relaxed text-amber-bright">
+              <strong>Broadcast Test Sync Ping (Calibration Blitz):</strong> Tell everyone on the lawn to open <span className="text-ink">/play</span> → tap <strong>Sound/Haptics</strong> → press <strong>Test Pulse &amp; Sync Clock</strong>. Then unmute Stage Audio on <strong>either</strong> <span className="text-ink">/display</span> or <span className="text-ink">/admin/cast</span> (not both!) and launch a 30s Demo Wave with 3s pre-roll to confirm synced 3-2-1 horn drops and 10s accelerating countdown ticks.
             </div>
 
             <button

@@ -40,6 +40,12 @@ service cloud.firestore {
       allow write: if false;
     }
 
+    // Public geospatial map zone polygons (RED_ZONE / PLAY_BOUNDARY / SAFE_ZONE)
+    match /geo_zones/{zoneId} {
+      allow read: if true;
+      allow write: if false;
+    }
+
     // Player private HUD state — strictly scoped to owning Firebase Auth UID
     match /players_private/{uid} {
       allow read: if request.auth != null && request.auth.uid == uid;
@@ -47,6 +53,34 @@ service cloud.firestore {
     }
 
     // ---- SERVER-ONLY COLLECTIONS (Admin SDK bypasses rules) ----
+
+    match /player_locations/{playerId} {
+      allow read, write: if false;
+    }
+
+    match /reveal_snapshots/{revealId} {
+      allow read, write: if false;
+    }
+
+    match /gps_settings/{docId} {
+      allow read, write: if false;
+    }
+
+    match /awards_summary/{docId} {
+      allow read, write: if false;
+    }
+
+    match /replay_compiled/{docId} {
+      allow read, write: if false;
+    }
+
+    match /replay_chunks/{chunkId} {
+      allow read, write: if false;
+    }
+
+    match /cast_state/{docId} {
+      allow read, write: if false;
+    }
 
     match /players_admin/{playerId} {
       allow read, write: if false;

@@ -127,7 +127,7 @@ export function QrScannerView({
           { facingMode: 'environment' },
           {
             fps: 10,
-            qrbox: { width: 220, height: 220 },
+            qrbox: { width: 250, height: 250 },
             aspectRatio: 1.0,
           },
           (decodedText) => {
@@ -284,7 +284,7 @@ export function QrScannerView({
         {helperText}
       </p>
       <p className="text-center font-mono text-[10px] text-amber-bright/90">
-        Live badge scan within arm&apos;s reach only — scanning off another screen is a disqualifiable offense.
+        Scan your target&apos;s back QR from behind (~0.5–1.5m, live camera only — no zoomed gallery photos).
       </p>
     </div>
   );

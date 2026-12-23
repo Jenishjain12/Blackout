@@ -398,7 +398,7 @@ export async function issueComplianceWarning(input: {
     }
 
     const effectiveReason: ComplianceReason =
-      report?.reason ?? input.directReason ?? 'WRISTBAND_REMOVED';
+      report?.reason ?? input.directReason ?? 'BACK_QR_REMOVED';
     const effectiveReportId = report?.id ?? db.collection('compliance_reports').doc().id;
 
     const applied = applyComplianceWarningToPlayer({

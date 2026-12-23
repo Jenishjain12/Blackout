@@ -62,6 +62,29 @@ export async function POST(req: Request) {
       batch.delete(a.ref);
     }
 
+    // Clear demo GPS locations & demo geo zones
+    const demoLocsSnap = await db
+      .collection('player_locations')
+      .where('isDemo', '==', true)
+      .get();
+    for (const l of demoLocsSnap.docs) {
+      batch.delete(l.ref);
+    }
+    const demoZonesSnap = await db
+      .collection('geo_zones')
+      .where('isDemo', '==', true)
+      .get();
+    for (const z of demoZonesSnap.docs) {
+      batch.delete(z.ref);
+    }
+    batch.delete(db.collection('awards_summary').doc('current'));
+    const replayMetaSnap = await db.collection('replay_compiled').doc('meta').get();
+    if (replayMetaSnap.exists && replayMetaSnap.data()?.isDemo === true) {
+      batch.delete(replayMetaSnap.ref);
+      const rcSnap = await db.collection('replay_chunks').get();
+      for (const rc of rcSnap.docs) batch.delete(rc.ref);
+    }
+
     // Restore default sector statuses if no real players are alive
     const realAliveSnap = await db
       .collection('players_admin')
@@ -106,6 +129,11 @@ export async function POST(req: Request) {
         postGameRevealUnlocked: false,
         lastEventSectorId: null,
         lastEventAtMs: null,
+        activeReveal: null,
+        awardsPubliclyVisible: false,
+        displayAwardsCarouselActive: false,
+        displayReplayActive: false,
+        replayPublished: false,
       });
       await addPublicEvent(
         {

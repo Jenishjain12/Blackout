@@ -18,6 +18,7 @@ import {
 import { GAME_STATE_DOC_ID } from '@/lib/constants';
 import type {
   GameStatePublic,
+  GeoZoneDoc,
   PlayerPrivateDoc,
   PublicEventDoc,
   SectorDoc,
@@ -62,6 +63,7 @@ export function useAuthUser(): { user: User | null; loading: boolean } {
 export function usePublicGameStream(eventLimit = 30): {
   gameState: GameStatePublic | null;
   sectors: SectorDoc[];
+  geoZones: GeoZoneDoc[];
   events: PublicEventDoc[];
   connected: boolean;
   configured: boolean;
@@ -69,6 +71,7 @@ export function usePublicGameStream(eventLimit = 30): {
 } {
   const [gameState, setGameState] = useState<GameStatePublic | null>(null);
   const [sectors, setSectors] = useState<SectorDoc[]>([]);
+  const [geoZones, setGeoZones] = useState<GeoZoneDoc[]>([]);
   const [events, setEvents] = useState<PublicEventDoc[]>([]);
   const [connected, setConnected] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -121,14 +124,25 @@ export function usePublicGameStream(eventLimit = 30): {
       }
     );
 
+    const unsubZones = onSnapshot(
+      collection(db, 'geo_zones'),
+      (snap) => {
+        setGeoZones(snap.docs.map((d) => d.data() as GeoZoneDoc));
+      },
+      (err) => {
+        console.error('[usePublicGameStream:geo_zones]', err);
+      }
+    );
+
     return () => {
       unsubState();
       unsubSectors();
       unsubEvents();
+      unsubZones();
     };
   }, [eventLimit]);
 
-  return { gameState, sectors, events, connected, configured, error };
+  return { gameState, sectors, geoZones, events, connected, configured, error };
 }
 
 export function usePrivatePlayerStream(uid: string | null | undefined): {

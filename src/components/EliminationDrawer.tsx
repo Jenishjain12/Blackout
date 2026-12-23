@@ -30,7 +30,7 @@ interface EliminationDrawerProps {
 
 /**
  * Full-screen mobile-first drawer for:
- *  - TAG: Scan target's foldable QR OR enter 4-digit backup code
+ *  - TAG: Scan target's back-mounted QR placard OR enter 4-digit code printed beneath it
  *  - CHECKPOINT: Scan outdoor Checkpoint QR poster during Blackout Wave
  */
 export function EliminationDrawer({
@@ -317,7 +317,7 @@ export function EliminationDrawer({
                         onFallbackToCode={mode === 'TAG' ? () => setTab('CODE') : undefined}
                         helperText={
                           mode === 'TAG'
-                            ? 'Scan the hidden Target QR inside your target’s badge flap'
+                            ? 'Aim at your target’s back-mounted A5 QR placard from behind (~0.5–1.5m)'
                             : 'Scan any official A4 outdoor BLACKOUT Checkpoint poster'
                         }
                       />
@@ -337,7 +337,7 @@ export function EliminationDrawer({
                     <form onSubmit={handleCodeSubmit} className="flex flex-col gap-4">
                       <div className="border border-hairline bg-graphite p-5 text-center">
                         <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-muted">
-                          HIDDEN 4-DIGIT BACKUP CODE
+                          4-DIGIT CODE BELOW BACK QR
                         </p>
                         <input
                           type="tel"
@@ -360,7 +360,7 @@ export function EliminationDrawer({
                           </p>
                         ) : (
                           <p className="mt-3 text-xs text-muted">
-                            5 incorrect entries within 2 minutes triggers a 3-minute lockout.
+                            Can&apos;t lock the back QR in dim light or motion? Enter the 4-digit code printed directly beneath it. 5 wrong tries in 2m triggers a 3m lockout.
                           </p>
                         )}
                       </div>

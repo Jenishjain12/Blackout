@@ -27,12 +27,15 @@ export type EliminationMethod =
   | 'CODE'
   | 'MARSHAL_MANUAL'
   | 'ADMIN_DQ'
-  | 'ADMIN_FORFEIT_TAG';
+  | 'ADMIN_FORFEIT_TAG'
+  | 'RED_ZONE_ELIMINATION'
+  | 'SAFE_ZONE_VIOLATION';
 
 export type AnnouncementLevel = 'INFO' | 'WARNING' | 'CRITICAL';
 
 export type DisputeReason =
   | 'SAFE_ZONE'
+  | 'SAFE_ZONE_GPS_DRIFT'
   | 'PHYSICAL_CONTACT'
   | 'ACCIDENTAL_SCAN'
   | 'OTHER';
@@ -54,14 +57,18 @@ export type PublicEventType =
 export type ComplianceSource = 'HUNTER_REPORT' | 'MARSHAL_SPOT';
 
 export type ComplianceReason =
-  | 'WRISTBAND_REMOVED'
-  | 'QR_COVERED_OR_HIDDEN'
+  | 'BACK_QR_REMOVED'
+  | 'BACK_QR_COVERED_OR_BAG'
+  | 'WALL_PINNING_BLOCK'
   | 'REFUSED_SCAN'
   | 'BADGE_TAMPERED'
   | 'BLOCKING_OR_SHIELD'
   | 'EXTERNAL_COLLUSION'
   | 'UNAUTHORIZED_TRACKER'
-  | 'OTHER';
+  | 'OTHER'
+  // Legacy enum values kept for backward DB compatibility
+  | 'WRISTBAND_REMOVED'
+  | 'QR_COVERED_OR_HIDDEN';
 
 export type AnomalyAlertType =
   | 'RAPID_TAG_BURST'
@@ -71,7 +78,12 @@ export type AnomalyAlertType =
   | 'EXCESSIVE_DEVICE_RESETS'
   | 'REVOKED_BADGE_SCAN_ATTEMPT'
   | 'REPEATED_CODE_LOCKOUTS'
-  | 'REPEATED_DISPUTE_SPAM';
+  | 'REPEATED_DISPUTE_SPAM'
+  | 'GPS_SPOOF_OR_TELEPORT'
+  | 'GPS_PERMISSION_REVOKED'
+  | 'RED_ZONE_REPEAT_OFFENDER'
+  | 'SAFE_ZONE_LOW_ACCURACY_REVIEW'
+  | 'DUAL_FINALIST_ZONE_VIOLATION';
 
 export type AnomalyAlertStatus = 'OPEN' | 'REVIEWED_OK' | 'ACTION_TAKEN';
 
@@ -218,12 +230,14 @@ export interface ActiveWaveSummary {
   waveId: string;
   waveNumber: number;
   status: 'ACTIVE' | 'CLOSED';
+  announcedAtMs?: number;
   startedAtMs: number;
   endsAtMs: number;
   instructions: string;
   requireRotatingCode: boolean;
   verificationMode?: CheckpointVerificationMode;
   pinRotationSeconds?: number;
+  requiresCheckpointScan?: boolean;
   isRapidPulse?: boolean;
   checkedInCount: number;
   totalActiveAtStart: number;
@@ -274,8 +288,199 @@ export interface GameStatePublic {
   leaderboard: LeaderboardEntry[];
   lastEventSectorId: string | null;
   lastEventAtMs: number | null;
+  nextWaveScheduledAtMs?: number | null;
+  activeReveal?: ActiveRevealSummary | null;
+  gpsPublicConfig?: GpsPublicConfig | null;
+  awardsPubliclyVisible?: boolean;
+  storyHandleText?: string;
+  storyEventLabel?: string;
+  displayAwardsCarouselActive?: boolean;
+  displayReplayActive?: boolean;
+  replayPublished?: boolean;
+  ghostMinDistanceMeters?: number;
+  wavePreRollSeconds?: number;
+  casterConfig?: CasterConfig;
   serverTimeMs: number;
   updatedAtMs: number;
+}
+
+// ==============================================================================
+// LIVE GPS RADAR, WAVE GLOBAL REVEAL & RED ZONE RESTRICTION TYPES
+// ==============================================================================
+
+export interface GeoPoint {
+  lat: number;
+  lng: number;
+}
+
+export interface GeoBbox {
+  minLat: number;
+  maxLat: number;
+  minLng: number;
+  maxLng: number;
+}
+
+export type GeoZoneType = 'RED_ZONE' | 'PLAY_BOUNDARY' | 'SAFE_ZONE';
+
+export type GeoZoneEnforcementOverride =
+  | 'DEFAULT'
+  | 'WARN_ONLY'
+  | 'LOCK_UNTIL_RELEASE'
+  | 'ELIMINATE_AND_BRIDGE'
+  | 'ELIMINATE_IMMEDIATELY'
+  | 'NON_TAG_ONLY';
+
+export interface GeoZoneDoc {
+  id: string;
+  name: string;
+  shortCode: string;
+  type: GeoZoneType;
+  polygon: GeoPoint[];
+  bbox: GeoBbox;
+  linkedSectorId: string | null;
+  active: boolean;
+  enforcementOverride: GeoZoneEnforcementOverride;
+  isDemo?: boolean;
+  updatedAtMs: number;
+  updatedBy: string;
+}
+
+export type TrackingPreset = 'SPARK_SAVER_60S' | 'BALANCED_20S' | 'FINALE_8S';
+export type SafeZonePolicy = 'ELIMINATE_IMMEDIATELY' | 'LOCK_UNTIL_RELEASE' | 'NON_TAG_ONLY';
+export type DualFinalistViolationMode = 'ADMIN_REVIEW' | 'TIEBREAKER';
+export type RedZoneEnforcementMode = 'LOCK_UNTIL_RELEASE' | 'ELIMINATE_AND_BRIDGE';
+export type RestrictionReleaseMode = 'MARSHAL_OR_ADMIN_APPROVAL' | 'AUTO_ON_SAFE_RETURN';
+export type HunterVisibilityMode =
+  | 'WAVE_ONLY_LIVE'
+  | 'ALWAYS_LIVE_TARGET'
+  | 'SECTOR_PING_ONLY';
+export type RevealIdentityMode = 'ANONYMOUS_BLIPS' | 'TARGET_HIGHLIGHTED' | 'NAMED_BLIPS';
+export type GpsFixStatus = 'OK' | 'LOW_ACCURACY' | 'PERMISSION_DENIED' | 'STALE';
+
+export interface CampusCenterConfig {
+  lat: number;
+  lng: number;
+  defaultZoom: number;
+  isCalibrated: boolean;
+}
+
+export interface GpsSettingsDoc {
+  gpsEnabled: boolean;
+  trackingPreset: TrackingPreset;
+  campusCenter: CampusCenterConfig;
+  maxAllowedAccuracyMeters: number;
+  redZoneEdgeBufferMeters: number;
+  redZoneConsecutiveHitsRequired: number;
+  redZoneGraceSeconds: number;
+  redZoneEnforcementMode: RedZoneEnforcementMode;
+  restrictionReleaseMode: RestrictionReleaseMode;
+  safeZonePolicy?: SafeZonePolicy;
+  safeZoneMaxAccuracyMeters?: number;
+  safeZoneEdgeBufferMeters?: number;
+  safeZoneLiveHitsRequired?: number;
+  safeZoneRevealHitsRequired?: number;
+  dualFinalistViolationMode?: DualFinalistViolationMode;
+  hunterVisibilityMode: HunterVisibilityMode;
+  targetFuzzMeters: number;
+  waveRadarRefreshSeconds?: number;
+  waveDurationSeconds?: number;
+  waveIntervalMinutes?: number;
+  waveEndLastPinGraceSeconds?: number;
+  waveAlsoShowsAnonymousCrowd?: boolean;
+  autoRevealAfterWave: boolean;
+  revealDurationSeconds: number;
+  revealIdentityMode: RevealIdentityMode;
+  maxSnapshotAgeSeconds: number;
+  marshalCanViewAllGps: boolean;
+  teleportSpeedThresholdMps: number;
+  updatedAtMs: number;
+}
+
+export interface GpsPublicConfig {
+  gpsEnabled: boolean;
+  trackingPreset: TrackingPreset;
+  uploadIntervalSec: number;
+  minMoveMeters: number;
+  campusCenter: CampusCenterConfig;
+  hunterVisibilityMode: HunterVisibilityMode;
+  targetFuzzMeters: number;
+  waveRadarRefreshSeconds?: number;
+  waveAlsoShowsAnonymousCrowd?: boolean;
+  waveEndLastPinGraceSeconds?: number;
+  safeZonePolicy?: SafeZonePolicy;
+}
+
+export interface ActiveRevealSummary {
+  revealId: string;
+  startsAtMs: number;
+  expiresAtMs: number;
+  durationSeconds: number;
+  restrictedCount: number;
+  safeZoneEliminatedCount?: number;
+  identityMode: RevealIdentityMode;
+  triggeredBy: 'WAVE_CLOSE' | 'ADMIN_MANUAL';
+  waveNumber?: number | null;
+}
+
+export interface RevealSnapshotPoint {
+  playerId: string; // Stripped before sending to /play or /display
+  publicCode?: string; // Included only if NAMED_BLIPS
+  lat: number;
+  lng: number;
+  accuracyMeters: number;
+  isRestricted: boolean;
+  isFresh: boolean;
+  ephemId: string;
+}
+
+export interface RevealSnapshotDoc {
+  revealId: string;
+  triggeredBy: 'WAVE_CLOSE' | 'ADMIN_MANUAL';
+  waveNumber?: number | null;
+  startsAtMs: number;
+  expiresAtMs: number;
+  durationSeconds: number;
+  identityMode: RevealIdentityMode;
+  restrictedCount: number;
+  safeZoneEliminatedCount?: number;
+  staleExcludedCount: number;
+  totalIncludedCount: number;
+  points: RevealSnapshotPoint[];
+}
+
+export interface PlayerLocationDoc {
+  playerId: string;
+  lat: number;
+  lng: number;
+  accuracyMeters: number;
+  headingDeg?: number | null;
+  speedMps?: number | null;
+  clientTimestampMs: number;
+  serverUpdatedAtMs: number;
+  insideZoneIds: string[];
+  insideSafeZoneIds: string[];
+  consecutiveRedZoneHits: number;
+  firstEnteredRedZoneAtMs: number | null;
+  consecutiveSafeHits: number;
+  lastAccuracyAccepted: boolean;
+  lastDistanceJumpMeters: number;
+  lastSpeedMps: number;
+  gpsStatus: GpsFixStatus;
+  replayTrail?: EncodedTrailPoint[];
+  lastReplaySampleAtMs?: number | null;
+  isDemo: boolean;
+}
+
+export interface PlayerRestrictionInfo {
+  zoneId: string;
+  zoneName: string;
+  triggeredAtMs: number;
+  triggerSource: 'LIVE_PING' | 'WAVE_REVEAL' | 'ADMIN_MANUAL';
+  accuracyMeters: number;
+  nearestSafeBearingDeg?: number | null;
+  nearestSafeDistanceMeters?: number | null;
+  appealNote?: string | null;
+  appealStatus?: 'NONE' | 'PENDING' | 'DENIED';
 }
 
 export interface SectorDoc {
@@ -325,7 +530,7 @@ export interface PlayerAdminDoc {
   joinCode: string; // 6-char uppercase alphanumeric claim code
   status: PlayerStatus;
   rulesAcceptedAtMs: number | null;
-  qrToken: string; // 128-bit hex secret inside foldable flap
+  qrToken: string; // 128-bit hex secret printed on back-mounted A5 QR placard
   backupCode: string; // 4-digit zero-padded plaintext (admin print only)
   backupCodeHash: string; // SHA-256 salted hash
   targetId: string | null;
@@ -353,6 +558,43 @@ export interface PlayerAdminDoc {
   lastComplianceReportAtMs?: number | null;
   totalComplianceReportsFiled?: number;
   complianceReportCooldownUntilMs?: number | null;
+  isRestricted?: boolean;
+  restriction?: PlayerRestrictionInfo | null;
+  restrictionCount?: number;
+  consecutiveSafeZoneViolationHits?: number;
+  safeZoneExemptUntilMs?: number | null;
+  safeZoneExemptReason?: string | null;
+  safeZoneExemptGrantedBy?: string | null;
+  eliminationZoneId?: string | null;
+  eliminationZoneName?: string | null;
+  eliminationAccuracyMeters?: number | null;
+  gpsConsentAcceptedAtMs?: number | null;
+  gpsPermissionState?: 'UNKNOWN' | 'GRANTED' | 'DENIED';
+  // Telemetry accumulators for Micro-Awards & 9:16 Dossier Story Card
+  totalDistanceMeters?: number;
+  lastAcceptedGeoPoint?: { lat: number; lng: number; atMs: number } | null;
+  gpsSpoofFlagged?: boolean;
+  wavesSurvivedCount?: number;
+  closestHunterApproach?: {
+    meters: number;
+    waveNumber: number;
+    hunterId: string;
+    sectorName: string | null;
+    atMs: number;
+  } | null;
+  closestApproachAsHunter?: {
+    meters: number;
+    waveNumber: number;
+    atMs: number;
+  } | null;
+  ghostWaveStreak?: number;
+  maxGhostWaveStreak?: number;
+  ghostTotalWaves?: number;
+  minHunterDistanceOverallMeters?: number | null;
+  fastestWaveTagSeconds?: number | null;
+  fastestWaveTagNumber?: number | null;
+  excludeFromMicroAwards?: boolean;
+  microAwards?: AwardId[];
   isDemo: boolean;
   createdAtMs: number;
   updatedAtMs: number;
@@ -387,6 +629,9 @@ export interface PlayerRecapView {
   eliminatedByRevealed: boolean;
   eliminationSectorName: string | null;
   eliminationWaveNumber: number | null;
+  eliminationReason?: EliminationMethod | null;
+  eliminationZoneName?: string | null;
+  eliminationAccuracyMeters?: number | null;
   finalRank: number | null;
   lineage: PlayerLineageEntry | null; // Populated ONLY when ENDED && postGameRevealUnlocked
 }
@@ -420,6 +665,14 @@ export interface PlayerPrivateDoc {
   canReportTarget?: boolean;
   complianceReportCooldownUntilMs?: number | null;
   hasOpenComplianceReport?: boolean;
+  isRestricted?: boolean;
+  restriction?: PlayerRestrictionInfo | null;
+  restrictionCount?: number;
+  safeZoneExemptUntilMs?: number | null;
+  safeZoneExemptReason?: string | null;
+  targetEliminatedNotice?: string | null;
+  gpsConsentAccepted?: boolean;
+  hunterViewTargetHold?: boolean;
   updatedAtMs: number;
 }
 
@@ -461,6 +714,7 @@ export interface WaveCheckpointSnapshot {
 export interface WaveDoc {
   waveId: string;
   waveNumber: number;
+  announcedAtMs?: number;
   startedAtMs: number;
   endsAtMs: number;
   closedAtMs: number | null;
@@ -469,6 +723,7 @@ export interface WaveDoc {
   requireRotatingCode: boolean;
   verificationMode?: CheckpointVerificationMode;
   pinRotationSeconds?: number;
+  requiresCheckpointScan?: boolean;
   isRapidPulse?: boolean;
   requiredCheckpointsCount: number;
   checkedInPlayerIds: string[];
@@ -499,7 +754,7 @@ export interface DisputeDoc {
 export interface AuditLogDoc {
   logId: string;
   action: string;
-  actorRole: 'PLAYER' | 'MARSHAL' | 'ADMIN' | 'SYSTEM';
+  actorRole: 'PLAYER' | 'MARSHAL' | 'ADMIN' | 'CASTER' | 'SYSTEM';
   actorId: string;
   actorLabel: string;
   subjectPlayerId?: string | null;
@@ -527,6 +782,9 @@ export interface PrintableBadgeRecord {
   isDemo: boolean;
 }
 
+
+
+
 export interface AdminLoopNode {
   playerId: string;
   badgeNumber: number;
@@ -542,6 +800,9 @@ export interface AdminLoopNode {
   lastCheckInWaveNumber: number;
   isDemo: boolean;
 }
+
+
+
 
 export interface AdminPlayerRow {
   playerId: string;
@@ -575,4 +836,291 @@ export interface AdminPlayerRow {
   hasActiveWarning?: boolean;
   activeWarningAcked?: boolean | null;
   isDemo: boolean;
+}
+
+// ==============================================================================
+// 9:16 CLASSIFIED DOSSIER STORY CARD & AUTOMATED MICRO-AWARDS TYPES
+// ==============================================================================
+
+export type AwardId =
+  | 'CHAMPION'
+  | 'TOP_HUNTER'
+  | 'CLOSEST_CALL'
+  | 'THE_GHOST'
+  | 'MARATHONER'
+  | 'APEX_STRIKE';
+
+export type DossierTheme = 'OBSIDIAN' | 'ARCHIVE_BW' | 'TUNGSTEN';
+
+export interface AwardRecord {
+  awardId: AwardId;
+  title: string;
+  subtitle: string;
+  accentHex: string;
+  winnerPlayerId: string | null;
+  winnerPublicCode: string | null;
+  winnerDisplayName: string | null;
+  winnerBranchYear: string | null;
+  metricValueFormatted: string;
+  metricContext: string | null;
+  isManualOverride: boolean;
+  overrideReason?: string;
+  runnerUpSummary?: {
+    publicCode: string;
+    displayName: string;
+    metricValueFormatted: string;
+  } | null;
+}
+
+export interface AwardsSummaryDoc {
+  computedAtMs: number;
+  isFinalized: boolean;
+  totalParticipants: number;
+  awards: Record<AwardId, AwardRecord>;
+}
+
+export interface PlayerDossierPayload {
+  publicCode: string;
+  displayName: string;
+  branch: string;
+  year: string;
+  status: 'CHAMPION' | 'ELIMINATED' | 'DISQUALIFIED' | 'SURVIVOR';
+  primaryBadge: {
+    id: string;
+    label: string;
+    accentHex: string;
+  };
+  earnedAwards: Array<{ id: AwardId; label: string }>;
+  finalRank: number | null;
+  totalPlayers: number;
+  survivalDurationFormatted: string;
+  tagsCount: number;
+  distanceKmFormatted: string;
+  wavesSurvived: number;
+  closestCallMetersFormatted: string | null;
+  fastestWaveStrikeSecondsFormatted: string | null;
+  eliminatedByLabel: string | null;
+  storyHandleText: string;
+  storyEventLabel: string;
+}
+
+export interface CeremonySlide {
+  awardId: AwardId;
+  title: string;
+  subtitle: string;
+  accentHex: string;
+  winnerPublicCode: string | null;
+  winnerDisplayName: string | null;
+  winnerBranchYear: string | null;
+  metricValueFormatted: string;
+  metricContext: string | null;
+}
+
+// ==============================================================================
+// 60-SECOND CINEMATIC TIME-LAPSE REPLAY TYPES
+// ==============================================================================
+
+/** [offsetSecSinceGameStart, latE5, lngE5, flagsBitmask] */
+export type EncodedTrailPoint = [number, number, number, number];
+
+export type ReplayPrivacyMode = 'FULL_NAMES' | 'CALLSIGN_ONLY' | 'ANONYMOUS';
+export type ReplaySpeedMode = 'CINEMATIC_60S' | 'LINEAR_60S';
+export type ReplayCameraMode = 'AUTO_DIRECTOR' | 'LOCKED_CAMPUS';
+export type ReplayEventType =
+  | 'TAG'
+  | 'SAFE_ZONE_OUT'
+  | 'RED_ZONE_LOCK'
+  | 'RED_ZONE_OUT'
+  | 'DQ'
+  | 'WAVE_START'
+  | 'WAVE_END'
+  | 'FINALE_1V1'
+  | 'GAME_OVER';
+
+export interface ReplayEvent {
+  offsetSec: number;
+  type: ReplayEventType;
+  latE5?: number;
+  lngE5?: number;
+  primaryCode?: string;
+  secondaryCode?: string;
+  primaryName?: string;
+  secondaryName?: string;
+  sectorName?: string;
+  waveNumber?: number;
+}
+
+export interface ReplayPlayerSummary {
+  ephemId: string;
+  publicCode?: string;
+  displayName?: string;
+  branch?: string;
+  year?: string;
+  finalStatus: PlayerStatus;
+  tagsCount: number;
+  eliminatedAtSec?: number;
+  distanceKm: number;
+  earnedBadge?: string;
+}
+
+export interface ReplayZoneSnapshot {
+  id: string;
+  name: string;
+  shortCode: string;
+  type: GeoZoneType;
+  effectiveEnforcement: 'ELIMINATE_IMMEDIATELY' | 'LOCK_UNTIL_RELEASE' | 'NON_TAG_ONLY' | 'RED_ZONE' | 'PLAY_BOUNDARY';
+  polygon: GeoPoint[];
+}
+
+export interface ReplayWaveSnapshot {
+  waveNumber: number;
+  startOffsetSec: number;
+  endOffsetSec: number;
+  requiresCheckpointScan: boolean;
+}
+
+export interface ReplayPhaseMark {
+  phase: GamePhase;
+  offsetSec: number;
+}
+
+export interface ReplayTrack {
+  ephemId: string;
+  points: EncodedTrailPoint[];
+}
+
+export interface ReplayChunkDoc {
+  chunkIndex: number;
+  tracks: ReplayTrack[];
+}
+
+export interface ReplayMetaDoc {
+  compiledAtMs: number;
+  gameTitle: string;
+  eventLabel: string;
+  gameStartMs: number;
+  gameEndMs: number;
+  realDurationSec: number;
+  targetPlaybackSec: number;
+  campusCenter: GeoPoint;
+  bounds: GeoBbox;
+  chunkCount: number;
+  zones: ReplayZoneSnapshot[];
+  waves: ReplayWaveSnapshot[];
+  phaseMarks: ReplayPhaseMark[];
+  events: ReplayEvent[];
+  playersSummary: ReplayPlayerSummary[];
+  winners: {
+    champion?: { ephemId: string; publicCode?: string; displayName?: string; tagsCount: number };
+    topHunter?: { ephemId: string; publicCode?: string; displayName?: string; tagsCount: number };
+  };
+  totalPlayers: number;
+  totalValidPoints: number;
+  totalEliminations: number;
+  totalWaves: number;
+  replayPrivacyMode: ReplayPrivacyMode;
+  replayPublished: boolean;
+  isDemo?: boolean;
+}
+
+export interface ReplayFullPayload {
+  meta: ReplayMetaDoc;
+  tracks: ReplayTrack[];
+}
+
+// ==============================================================================
+// SPOILER-SAFE MC / CASTER VIEW (`/admin/cast`) & PA SOUNDBOARD TYPES
+// ==============================================================================
+
+export interface CasterConfig {
+  allowDarkPhaseProximityCues: boolean;
+  minPlayersInSectorForCallout: number;
+  castAllowNamedStreaks: boolean;
+  castCueCooldownSeconds: number;
+  castRefreshIntervalSec: number;
+  casterCanTriggerDisplayBanners: boolean;
+  casterCanTriggerWaves: boolean;
+  casterHinglishFlavor: boolean;
+}
+
+export type CasterCueCategory =
+  | 'PROXIMITY'
+  | 'WAVE'
+  | 'ELIMINATION'
+  | 'SECTOR'
+  | 'STREAK'
+  | 'ZONE_ALERT'
+  | 'REMINDER'
+  | 'FINALE'
+  | 'CEREMONY';
+
+export type CasterCueUrgency = 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW';
+
+export interface CasterCueCard {
+  id: string;
+  dedupeKey: string;
+  category: CasterCueCategory;
+  urgency: CasterCueUrgency;
+  headline: string;
+  readAloudScript: string;
+  displayBannerText?: string;
+  sectorLabel?: string;
+  expiresAtMs: number;
+  createdAtMs: number;
+  status: 'ACTIVE' | 'SPOKEN' | 'DISMISSED';
+  safeToBroadcast: boolean;
+}
+
+export interface CastSectorHeatRow {
+  sectorId: string;
+  name: string;
+  status: SectorStatus;
+  countDisplay: string; // '< 2' when low-density!
+  isHot: boolean;
+}
+
+export interface CastProximitySummary {
+  suppressedReason: 'DARK_PHASE' | 'LOW_GPS_SAMPLE' | 'NONE';
+  closestBand: '<15m' | '15-30m' | '30-60m' | null;
+  activeHotPairsCount: number;
+}
+
+export interface CastFeedPayload {
+  phase: GamePhase;
+  serverNowMs: number;
+  phaseEndsAtMs: number | null;
+  nextWaveScheduledAtMs: number | null;
+  activeWave: {
+    waveNumber: number;
+    status: 'ACTIVE' | 'CLOSED';
+    startedAtMs?: number;
+    endsAtMs: number;
+    requiresCheckpointScan: boolean;
+  } | null;
+  aliveCount: number;
+  totalCheckedIn: number;
+  eliminationsLast5Min: number;
+  activeRestrictedCount: number;
+  topStreakTags: number;
+  proximitySummary: CastProximitySummary;
+  sectorHeat: CastSectorHeatRow[];
+  cues: CasterCueCard[];
+  spokenHistory: CasterCueCard[];
+  ceremonySlides?: CeremonySlide[];
+  recentSafeFeed: Array<{ id: string; message: string; timestampMs: number }>;
+  casterHinglishFlavor: boolean;
+  permissions: {
+    canTriggerDisplayBanners: boolean;
+    canTriggerWaves: boolean;
+    isAdmin: boolean;
+  };
+}
+
+export interface CastStateDoc {
+  lastComputedAtMs: number;
+  cachedFeed: CastFeedPayload;
+  cooldowns: Record<string, number>; // dedupeKey -> expiresAtMs
+  dismissedIds: string[];
+  spokenHistory: CasterCueCard[];
+  demoBurstUntilMs?: number | null;
 }

@@ -4,9 +4,12 @@ import { getAdminDb } from '@/lib/firebase-admin';
 import { verifyAdminAuth } from '@/lib/auth';
 import { verifySameOrigin } from '@/lib/csrf';
 import { isDemoModeAllowed } from '@/lib/env';
-import { adminDemoSimulateSchema } from '@/lib/validation';
+import { adminDemoSimulateExtendedSchema } from '@/lib/validation';
 import { executeAtomicTag } from '@/lib/tag-transaction';
 import { generateRotatingWaveCode, planWaveClose } from '@/lib/game-engine';
+import { getLocationStore } from '@/lib/location-store';
+import { triggerGlobalRevealAndSweep } from '@/lib/gps-service';
+import { eliminateForSafeZone } from '@/lib/safe-zone-service';
 import {
   addPublicEvent,
   gameStateRef,
@@ -40,7 +43,7 @@ export async function POST(req: Request) {
   } catch {
     body = {};
   }
-  const parsed = adminDemoSimulateSchema.safeParse(body);
+  const parsed = adminDemoSimulateExtendedSchema.safeParse(body);
   const requestedType = parsed.success ? parsed.data.type : 'AUTO';
 
   const db = getAdminDb();
@@ -75,6 +78,167 @@ export async function POST(req: Request) {
   }
 
   try {
+    if (step === 'MANHUNT_WAVE_30S') {
+      const wavesSnap = await db.collection('waves').orderBy('waveNumber', 'desc').limit(1).get();
+      const waveNumber = wavesSnap.empty
+        ? 1
+        : ((wavesSnap.docs[0].data() as WaveDoc).waveNumber ?? 0) + 1;
+      const waveRef = db.collection('waves').doc();
+      const preRollMs = Math.max(0, parsed.success ? parsed.data.preRollSeconds ?? 3 : 3) * 1000;
+      const startedAtMs = nowMs + preRollMs;
+      const endsAtMs = startedAtMs + 30 * 1000;
+      const wave: WaveDoc = {
+        waveId: waveRef.id,
+        waveNumber,
+        announcedAtMs: nowMs,
+        startedAtMs,
+        endsAtMs,
+        closedAtMs: null,
+        status: 'ACTIVE',
+        instructions: 'DEMO MANHUNT WAVE — Target signal live for 30s, then goes dark!',
+        requireRotatingCode: false,
+        requiresCheckpointScan: false,
+        requiredCheckpointsCount: 0,
+        checkedInPlayerIds: [],
+        exposedPlayerIds: [],
+        exposedCount: 0,
+        totalActiveAtStart: alive.length,
+        checkpoints: [],
+      };
+      await waveRef.set(wave);
+      await gameStateRef().set(
+        {
+          activeWave: {
+            waveId: wave.waveId,
+            waveNumber,
+            status: 'ACTIVE',
+            announcedAtMs: nowMs,
+            startedAtMs,
+            endsAtMs,
+            instructions: wave.instructions,
+            requireRotatingCode: false,
+            requiresCheckpointScan: false,
+            checkedInCount: 0,
+            totalActiveAtStart: alive.length,
+            exposedCount: 0,
+          },
+          serverTimeMs: nowMs,
+          updatedAtMs: nowMs,
+        },
+        { merge: true }
+      );
+      await addPublicEvent(
+        {
+          type: 'WAVE_START',
+          waveNumber,
+          message: `BLACKOUT WAVE ${waveNumber} LIVE (30s) — Target signals exposed on radar.`,
+          attributionState: state.attributionMode,
+        },
+        nowMs
+      );
+      return NextResponse.json({
+        ok: true,
+        step: 'MANHUNT_WAVE_30S',
+        message: `Launched 30s Manhunt Wave #${waveNumber}! Target dots are now LIVE on /play.`,
+      });
+    }
+
+    if (step === 'END_WAVE_DARK') {
+      if (state.activeWave?.status === 'ACTIVE') {
+        await db.collection('waves').doc(state.activeWave.waveId).update({
+          status: 'CLOSED',
+          closedAtMs: nowMs,
+        });
+        await gameStateRef().set(
+          {
+            activeWave: {
+              ...state.activeWave,
+              status: 'CLOSED',
+              exposedCount: 0,
+            },
+            serverTimeMs: nowMs,
+            updatedAtMs: nowMs,
+          },
+          { merge: true }
+        );
+        await addPublicEvent(
+          {
+            type: 'WAVE_END',
+            waveNumber: state.activeWave.waveNumber,
+            message: `BLACKOUT WAVE ${state.activeWave.waveNumber} ENDED — Signals dark.`,
+            attributionState: state.attributionMode,
+          },
+          nowMs
+        );
+      }
+      return NextResponse.json({
+        ok: true,
+        step: 'END_WAVE_DARK',
+        message: 'Wave ended — player radar is now DARK (Admin view stays live).',
+      });
+    }
+
+    if (step === 'SAFE_ZONE_ELIMINATE') {
+      const target = alive[crypto.randomInt(0, alive.length)];
+      const res = await eliminateForSafeZone({
+        playerId: target.playerId,
+        zoneId: 'demo-safe-zone',
+        zoneName: 'Gyandan Resource Centre (Demo)',
+        lat: null,
+        lng: null,
+        accuracyMeters: 11,
+        triggerSource: 'LIVE_PING',
+        actorRole: 'SYSTEM',
+        actorId: auth.user.uid,
+        actorLabel: 'Demo Simulator',
+        reasonNote: 'Simulated Safe Zone violation.',
+        nowMs,
+      });
+      return NextResponse.json({
+        ok: true,
+        step: 'SAFE_ZONE_ELIMINATE',
+        message: `${res.displayName || 'Player'} eliminated instantly (Safe Zone Entry) — former hunter received new target!`,
+      });
+    }
+
+    if (step === 'MOVE_PLAYERS') {
+      const locs = await getLocationStore().getAllLiveLocations();
+      const demoLocs = locs.filter((l) => l.isDemo);
+      const batch = db.batch();
+      for (const l of demoLocs) {
+        const dLat = (crypto.randomInt(-20, 21) / 100_000);
+        const dLng = (crypto.randomInt(-20, 21) / 100_000);
+        batch.update(db.collection('player_locations').doc(l.playerId), {
+          lat: l.lat + dLat,
+          lng: l.lng + dLng,
+          accuracyMeters: crypto.randomInt(6, 15),
+          serverUpdatedAtMs: nowMs,
+          clientTimestampMs: nowMs,
+        });
+      }
+      await batch.commit();
+      return NextResponse.json({
+        ok: true,
+        step: 'MOVE_PLAYERS',
+        message: `Moved ${demoLocs.length} demo operatives across the campus map.`,
+      });
+    }
+
+    if (step === 'REVEAL_SWEEP') {
+      const summary = await triggerGlobalRevealAndSweep({
+        triggeredBy: 'ADMIN_MANUAL',
+        durationSeconds: 10,
+        actorId: auth.user.uid,
+        actorLabel: 'Demo Simulator',
+        nowMs,
+      });
+      return NextResponse.json({
+        ok: true,
+        step: 'REVEAL_SWEEP',
+        message: `Triggered 10s Global Reveal & Red Zone Sweep (${summary.restrictedCount} restricted).`,
+      });
+    }
+
     if (step === 'BADGE_REPORT') {
       const hunter = alive[crypto.randomInt(0, alive.length)];
       const accused = alive.find((p) => p.playerId === hunter.targetId);
@@ -84,8 +248,9 @@ export async function POST(req: Request) {
       const sectorList = Array.from(sectorMap.values());
       const randomSector = sectorList[crypto.randomInt(0, sectorList.length)] ?? null;
       const reasons = [
-        'WRISTBAND_REMOVED',
-        'QR_COVERED_OR_HIDDEN',
+        'BACK_QR_REMOVED',
+        'BACK_QR_COVERED_OR_BAG',
+        'WALL_PINNING_BLOCK',
         'REFUSED_SCAN',
         'BADGE_TAMPERED',
       ] as const;

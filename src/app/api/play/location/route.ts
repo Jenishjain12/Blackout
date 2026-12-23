@@ -1,0 +1,470 @@
+import { NextResponse, type NextRequest } from 'next/server';
+import { getAdminDb } from '@/lib/firebase-admin';
+import { verifyPlayerWithDeviceSession } from '@/lib/auth';
+import { verifySameOrigin } from '@/lib/csrf';
+import { readBoundedJson } from '@/lib/http-security';
+import { checkFirestoreRateLimit, rateLimit429Response } from '@/lib/rate-limit';
+import { playLocationSchema } from '@/lib/validation';
+import { GPS_PRESET_CONFIG, TAG_ALLOWED_PHASES } from '@/lib/constants';
+import {
+  evaluatePlayerZones,
+  evaluateSafeZoneViolations,
+  evaluateTeleportSpoof,
+  haversineMeters,
+  isValidCoordinate,
+} from '@/lib/geofence';
+import { computeValidatedDistanceDelta } from '@/lib/awards';
+import {
+  appendAndCapTrail,
+  encodePoint,
+  shouldAppendTrailSample,
+  TRAIL_FLAG_RESTRICTED,
+  TRAIL_FLAG_SAFE_ZONE_EXEMPT,
+  TRAIL_FLAG_WAVE_ACTIVE,
+} from '@/lib/replay-compiler';
+import {
+  eliminateForSafeZone,
+  recordDeduplicatedSafeZoneLowAccAlert,
+} from '@/lib/safe-zone-service';
+import { getLocationStore } from '@/lib/location-store';
+import {
+  applyRedZoneLock,
+  eliminateForRedZone,
+  evaluateTeleportAndSaveAnomaly,
+  getAllGeoZones,
+  getOrInitGpsSettings,
+  releaseRedZoneLock,
+  resolveRedZoneTransition,
+} from '@/lib/gps-service';
+import { recordAnomalyAlert } from '@/lib/anomaly-detector';
+import { getOrInitGameState, getSectorMap } from '@/lib/server-game';
+import { redactForLog } from '@/lib/env';
+import type { PlayerLocationDoc } from '@/types/game';
+
+export async function POST(req: NextRequest) {
+  const csrf = verifySameOrigin(req);
+  if (!csrf.ok) return csrf.response;
+
+  const auth = await verifyPlayerWithDeviceSession(req);
+  if (!auth.ok) return auth.response;
+
+  const bodyRes = await readBoundedJson(req);
+  if (!bodyRes.ok) return bodyRes.response;
+
+  const parsed = playLocationSchema.safeParse(bodyRes.body);
+  if (!parsed.success) {
+    return NextResponse.json(
+      { error: parsed.error.issues[0]?.message || 'Invalid GPS payload.' },
+      { status: 400 }
+    );
+  }
+
+  const nowMs = Date.now();
+  const db = getAdminDb();
+  const player = auth.player;
+
+  // Handle explicit permission denied notification cleanly without rate-locking
+  if (parsed.data.permissionState === 'DENIED') {
+    const prevDenied = player.gpsPermissionState === 'DENIED';
+    await db.collection('players_admin').doc(player.playerId).set(
+      { gpsPermissionState: 'DENIED', updatedAtMs: nowMs },
+      { merge: true }
+    );
+    if (!prevDenied && player.status === 'ALIVE') {
+      await recordAnomalyAlert({
+        type: 'GPS_PERMISSION_REVOKED',
+        severity: 'MEDIUM',
+        summary: `${player.displayName} denied or revoked browser GPS permission.`,
+        playerIds: [player.playerId],
+        playerNames: [player.displayName],
+        metadata: {},
+      });
+    }
+    return NextResponse.json({
+      ok: true,
+      gpsStatus: 'PERMISSION_DENIED',
+      isRestricted: Boolean(player.isRestricted),
+      restriction: player.restriction ?? null,
+      insideSafeZone: false,
+      nextUploadAfterSeconds: 30,
+      serverNowMs: nowMs,
+    });
+  }
+
+  const { lat, lng, accuracyMeters, headingDeg, speedMps, clientTimestamp } = parsed.data;
+  if (
+    lat === undefined ||
+    lng === undefined ||
+    accuracyMeters === undefined ||
+    !isValidCoordinate({ lat, lng })
+  ) {
+    return NextResponse.json(
+      { error: 'Valid latitude, longitude, and accuracyMeters are required.' },
+      { status: 400 }
+    );
+  }
+
+  // Rate limit: max 1 write per 5s per UID (quota-safe against scripted spam)
+  const limitRes = await checkFirestoreRateLimit({
+    routeKey: 'play_location_uid',
+    identity: auth.user.uid,
+    limit: 1,
+    windowMs: 5_000,
+    nowMs,
+  });
+  if (!limitRes.allowed) {
+    return rateLimit429Response(
+      `Location update throttled — retry in ${limitRes.retryAfterSeconds}s.`,
+      limitRes.retryAfterSeconds
+    );
+  }
+
+  try {
+    const [settings, gs, zones, sectorMap, prevLoc] = await Promise.all([
+      getOrInitGpsSettings(),
+      getOrInitGameState(),
+      getAllGeoZones(),
+      getSectorMap(),
+      getLocationStore().getPlayerLocation(player.playerId),
+    ]);
+
+    const preset =
+      GPS_PRESET_CONFIG[settings.trackingPreset] ?? GPS_PRESET_CONFIG.SPARK_SAVER_60S;
+
+    if (!settings.gpsEnabled) {
+      return NextResponse.json({
+        ok: true,
+        gpsStatus: 'OK',
+        isRestricted: Boolean(player.isRestricted),
+        restriction: player.restriction ?? null,
+        insideSafeZone: false,
+        nextUploadAfterSeconds: preset.uploadIntervalSec,
+        serverNowMs: nowMs,
+      });
+    }
+
+    const lockedSectorIds = new Set(
+      Array.from(sectorMap.values())
+        .filter((s) => s.status === 'LOCKED')
+        .map((s) => s.id)
+    );
+
+    const evalRes = evaluatePlayerZones({
+      point: { lat, lng },
+      accuracyMeters,
+      zones,
+      lockedSectorIds,
+      maxAllowedAccuracyMeters: settings.maxAllowedAccuracyMeters,
+      redZoneEdgeBufferMeters: settings.redZoneEdgeBufferMeters,
+    });
+
+    const enforcePhase =
+      player.status === 'ALIVE' && TAG_ALLOWED_PHASES.has(gs.phase);
+    const isExempt = Boolean(
+      player.safeZoneExemptUntilMs && player.safeZoneExemptUntilMs > nowMs
+    );
+
+    // 1. Safe Zone immediate elimination check (ONLY during active hunting phases & non-exempt!)
+    if (enforcePhase && !isExempt) {
+      const szEval = evaluateSafeZoneViolations({
+        point: { lat, lng },
+        accuracyMeters,
+        zones,
+        globalSafeZonePolicy: settings.safeZonePolicy ?? 'ELIMINATE_IMMEDIATELY',
+        safeZoneMaxAccuracyMeters: settings.safeZoneMaxAccuracyMeters ?? 25,
+        safeZoneEdgeBufferMeters: settings.safeZoneEdgeBufferMeters ?? 3,
+        lockedSectorIds,
+      });
+
+      if (szEval.lowAccuracyZoneHit) {
+        await recordDeduplicatedSafeZoneLowAccAlert({
+          playerId: player.playerId,
+          playerName: player.displayName,
+          zoneId: szEval.lowAccuracyZoneHit.zoneId,
+          zoneName: szEval.lowAccuracyZoneHit.zoneName,
+          accuracyMeters,
+          nowMs,
+        });
+      }
+
+      if (szEval.enforcedHits.length > 0) {
+        const hit = szEval.enforcedHits[0];
+        const nextHits = (player.consecutiveSafeZoneViolationHits ?? 0) + 1;
+        const hitsReq = settings.safeZoneLiveHitsRequired ?? 1;
+
+        if (hit.effectivePolicy === 'ELIMINATE_IMMEDIATELY' && nextHits >= hitsReq) {
+          await eliminateForSafeZone({
+            playerId: player.playerId,
+            zoneId: hit.zoneId,
+            zoneName: hit.zoneName,
+            lat,
+            lng,
+            accuracyMeters: Math.round(accuracyMeters),
+            triggerSource: 'LIVE_PING',
+            actorRole: 'SYSTEM',
+            actorId: auth.user.uid,
+            actorLabel: 'Safe Zone Engine',
+            nowMs,
+          });
+          return NextResponse.json({
+            ok: true,
+            gpsStatus: 'OK',
+            eliminated: true,
+            eliminationReason: 'SAFE_ZONE_VIOLATION',
+            zoneName: hit.zoneName,
+            accuracyMeters: Math.round(accuracyMeters),
+            serverNowMs: nowMs,
+          });
+        }
+
+        if (hit.effectivePolicy === 'LOCK_UNTIL_RELEASE' && nextHits >= hitsReq && !player.isRestricted) {
+          const restr = {
+            zoneId: hit.zoneId,
+            zoneName: hit.zoneName,
+            triggeredAtMs: nowMs,
+            triggerSource: 'LIVE_PING' as const,
+            accuracyMeters: Math.round(accuracyMeters),
+            appealStatus: 'NONE' as const,
+          };
+          await applyRedZoneLock({
+            playerId: player.playerId,
+            restriction: restr,
+            actorRole: 'SYSTEM',
+            actorId: auth.user.uid,
+            actorLabel: 'Safe Zone Engine',
+            nowMs,
+          });
+          return NextResponse.json({
+            ok: true,
+            gpsStatus: 'OK',
+            isRestricted: true,
+            restriction: restr,
+            insideSafeZone: true,
+            nextUploadAfterSeconds: preset.uploadIntervalSec,
+            serverNowMs: nowMs,
+          });
+        }
+
+        await db.collection('players_admin').doc(player.playerId).set(
+          { consecutiveSafeZoneViolationHits: nextHits, updatedAtMs: nowMs },
+          { merge: true }
+        );
+      } else if ((player.consecutiveSafeZoneViolationHits ?? 0) > 0 && szEval.accuracyAccepted) {
+        await db.collection('players_admin').doc(player.playerId).set(
+          { consecutiveSafeZoneViolationHits: 0, updatedAtMs: nowMs },
+          { merge: true }
+        );
+      }
+    }
+
+    const transition = enforcePhase
+      ? resolveRedZoneTransition({
+          currentRestricted: Boolean(player.isRestricted),
+          consecutiveRedZoneHits: prevLoc?.consecutiveRedZoneHits ?? 0,
+          consecutiveSafeHits: prevLoc?.consecutiveSafeHits ?? 0,
+          firstEnteredRedZoneAtMs: prevLoc?.firstEnteredRedZoneAtMs ?? null,
+          evalResult: evalRes,
+          hitsRequired: settings.redZoneConsecutiveHitsRequired,
+          graceSeconds: settings.redZoneGraceSeconds,
+          globalEnforcementMode: settings.redZoneEnforcementMode,
+          releaseMode: settings.restrictionReleaseMode,
+          nowMs,
+        })
+      : {
+          action: 'NONE' as const,
+          nextRedHits: 0,
+          nextSafeHits: 0,
+          nextFirstEnteredAtMs: null,
+          primaryViolation: null,
+        };
+
+    const distMeters = prevLoc
+      ? Math.round(haversineMeters(prevLoc, { lat, lng }))
+      : 0;
+    const dtSec = prevLoc
+      ? Math.max(1, (nowMs - prevLoc.serverUpdatedAtMs) / 1000)
+      : 1;
+    const impliedSpeed = prevLoc ? Math.round((distMeters / dtSec) * 10) / 10 : 0;
+
+    // Piggyback quantized replay breadcrumb onto this SAME write (0 extra writes!)
+    let nextReplayTrail = prevLoc?.replayTrail ?? [];
+    let nextLastSampleAtMs = prevLoc?.lastReplaySampleAtMs ?? null;
+    const replayPhaseOk = gs.phase !== 'LOBBY' && gs.phase !== 'PAUSED' && gs.phase !== 'ENDED';
+    if (
+      replayPhaseOk &&
+      evalRes.accuracyAccepted &&
+      shouldAppendTrailSample({
+        preset: settings.trackingPreset,
+        isFinale1v1: gs.phase === 'FINALE_1V1',
+        lastSampleAtMs: nextLastSampleAtMs,
+        nowMs,
+        movedMeters: distMeters,
+        isCriticalEvent: transition.action === 'RESTRICT_LOCK' || transition.action === 'ELIMINATE',
+      })
+    ) {
+      const startRef = gs.gameStartedAtMs ?? nowMs;
+      let flags = 0;
+      if (gs.activeWave?.status === 'ACTIVE') flags |= TRAIL_FLAG_WAVE_ACTIVE;
+      if (player.isRestricted || transition.action === 'RESTRICT_LOCK') flags |= TRAIL_FLAG_RESTRICTED;
+      if (isExempt) flags |= TRAIL_FLAG_SAFE_ZONE_EXEMPT;
+      nextReplayTrail = appendAndCapTrail(
+        nextReplayTrail,
+        encodePoint((nowMs - startRef) / 1000, lat, lng, flags)
+      );
+      nextLastSampleAtMs = nowMs;
+    }
+
+    const nextLoc: PlayerLocationDoc = {
+      playerId: player.playerId,
+      lat,
+      lng,
+      accuracyMeters: Math.round(accuracyMeters),
+      headingDeg: headingDeg ?? null,
+      speedMps: speedMps ?? null,
+      clientTimestampMs: clientTimestamp ?? nowMs,
+      serverUpdatedAtMs: nowMs,
+      insideZoneIds: evalRes.violatedZones.map((v) => v.zoneId),
+      insideSafeZoneIds: evalRes.insideSafeZoneIds,
+      consecutiveRedZoneHits: transition.nextRedHits,
+      firstEnteredRedZoneAtMs: transition.nextFirstEnteredAtMs,
+      consecutiveSafeHits: transition.nextSafeHits,
+      lastAccuracyAccepted: evalRes.accuracyAccepted,
+      lastDistanceJumpMeters: distMeters,
+      lastSpeedMps: impliedSpeed,
+      gpsStatus: evalRes.gpsStatus,
+      replayTrail: nextReplayTrail,
+      lastReplaySampleAtMs: nextLastSampleAtMs,
+      isDemo: Boolean(player.isDemo),
+    };
+
+    await getLocationStore().upsertPlayerLocation(nextLoc);
+
+    if (player.gpsPermissionState !== 'GRANTED') {
+      await db.collection('players_admin').doc(player.playerId).set(
+        { gpsPermissionState: 'GRANTED', updatedAtMs: nowMs },
+        { merge: true }
+      );
+    }
+
+    // Non-blocking teleport / mock-GPS check + distance accumulator (0 extra collections!)
+    const teleportCheck = evaluateTeleportSpoof({
+      prev: prevLoc,
+      next: nextLoc,
+      thresholdMps: settings.teleportSpeedThresholdMps,
+    });
+    if (teleportCheck.suspicious) {
+      await evaluateTeleportAndSaveAnomaly(
+        prevLoc,
+        nextLoc,
+        player.displayName,
+        settings.teleportSpeedThresholdMps
+      );
+      await db.collection('players_admin').doc(player.playerId).set(
+        { gpsSpoofFlagged: true, updatedAtMs: nowMs },
+        { merge: true }
+      );
+    } else {
+      const deltaRes = computeValidatedDistanceDelta({
+        phase: gs.phase,
+        isRestricted: Boolean(player.isRestricted),
+        isExempt,
+        accuracyMeters,
+        isTeleportSuspicious: false,
+        prev: player.lastAcceptedGeoPoint ?? null,
+        next: { lat, lng, atMs: nowMs },
+      });
+      if (deltaRes.accepted) {
+        await db.collection('players_admin').doc(player.playerId).set(
+          {
+            totalDistanceMeters: Math.round(((player.totalDistanceMeters ?? 0) + deltaRes.deltaMeters) * 10) / 10,
+            lastAcceptedGeoPoint: { lat, lng, atMs: nowMs },
+            updatedAtMs: nowMs,
+          },
+          { merge: true }
+        );
+      }
+    }
+
+    let isRestrictedNow = Boolean(player.isRestricted);
+    let restrictionNow = player.restriction ?? null;
+
+    if (transition.action === 'RESTRICT_LOCK' && transition.primaryViolation) {
+      restrictionNow = {
+        zoneId: transition.primaryViolation.zoneId,
+        zoneName: transition.primaryViolation.zoneName,
+        triggeredAtMs: nowMs,
+        triggerSource: 'LIVE_PING',
+        accuracyMeters: Math.round(accuracyMeters),
+        nearestSafeBearingDeg: transition.primaryViolation.nearestExit.bearingDeg,
+        nearestSafeDistanceMeters: transition.primaryViolation.nearestExit.distanceMeters,
+        appealStatus: 'NONE',
+      };
+      await applyRedZoneLock({
+        playerId: player.playerId,
+        restriction: restrictionNow,
+        actorRole: 'SYSTEM',
+        actorId: auth.user.uid,
+        actorLabel: 'Red Zone Engine',
+        nowMs,
+      });
+      isRestrictedNow = true;
+    } else if (transition.action === 'ELIMINATE' && transition.primaryViolation) {
+      await eliminateForRedZone({
+        playerId: player.playerId,
+        zoneName: transition.primaryViolation.zoneName,
+        triggerSource: 'LIVE_PING',
+        actorRole: 'SYSTEM',
+        actorId: auth.user.uid,
+        actorLabel: 'Red Zone Engine',
+        nowMs,
+      });
+      isRestrictedNow = false;
+      restrictionNow = null;
+    } else if (transition.action === 'AUTO_RELEASE') {
+      await releaseRedZoneLock({
+        playerId: player.playerId,
+        actorRole: 'SYSTEM',
+        actorId: 'auto-release',
+        actorLabel: 'Auto Safe-Return',
+        note: '2 consecutive accurate fixes outside all Red Zones.',
+        nowMs,
+      });
+      isRestrictedNow = false;
+      restrictionNow = null;
+    } else if (isRestrictedNow && restrictionNow && evalRes.violatedZones.length > 0) {
+      // Refresh live exit bearing/distance for the player's compass arrow
+      const primary = evalRes.violatedZones[0];
+      restrictionNow = {
+        ...restrictionNow,
+        nearestSafeBearingDeg: primary.nearestExit.bearingDeg,
+        nearestSafeDistanceMeters: primary.nearestExit.distanceMeters,
+      };
+    }
+
+    return NextResponse.json({
+      ok: true,
+      gpsStatus: evalRes.gpsStatus,
+      isRestricted: isRestrictedNow,
+      restriction: restrictionNow,
+      redZoneWarning:
+        transition.action === 'WARN_HIT' && transition.primaryViolation
+          ? {
+              zoneName: transition.primaryViolation.zoneName,
+              hitCount: transition.nextRedHits,
+              hitsRequired: settings.redZoneConsecutiveHitsRequired,
+              exitCardinal: transition.primaryViolation.nearestExit.cardinal,
+              exitDistanceMeters: transition.primaryViolation.nearestExit.distanceMeters,
+            }
+          : null,
+      insideSafeZone: evalRes.insideSafeZoneIds.length > 0,
+      nextUploadAfterSeconds: preset.uploadIntervalSec,
+      serverNowMs: nowMs,
+    });
+  } catch (err) {
+    console.error('[api/play/location]', redactForLog(err));
+    return NextResponse.json(
+      { error: 'Unable to update GPS location.' },
+      { status: 500 }
+    );
+  }
+}

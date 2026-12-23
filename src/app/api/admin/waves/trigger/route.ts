@@ -57,10 +57,19 @@ export async function POST(req: Request) {
       : ((wavesSnap.docs[0].data() as WaveDoc).waveNumber ?? 0) + 1;
 
     const totalActiveAtStart = aliveSnap.size;
-    const endsAtMs = nowMs + parsed.data.durationMinutes * 60 * 1000;
+    const preRollSec = parsed.data.preRollSeconds ?? 3;
+    const preRollMs = Math.max(0, preRollSec) * 1000;
+    const startedAtMs = nowMs + preRollMs;
+    const durationMs = parsed.data.durationSeconds
+      ? parsed.data.durationSeconds * 1000
+      : (parsed.data.durationMinutes ?? 3) * 60 * 1000;
+    const endsAtMs = startedAtMs + durationMs;
+    const requiresCheckpointScan = parsed.data.requiresCheckpointScan !== false;
     const instructions =
       parsed.data.instructions?.trim() ||
-      'Scan any outdoor BLACKOUT Checkpoint QR poster before the countdown hits 00:00 or your broad sector will be pinged to your hunter.';
+      (requiresCheckpointScan
+        ? 'Your location is LIVE to your hunter — move smart and scan any outdoor Checkpoint QR before the countdown hits 00:00.'
+        : 'BLACKOUT MANHUNT WAVE — target signals are LIVE on radar until the timer hits 00:00. No checkpoint scan required.');
 
     // Rotate optional 4-char anti-photo pin on all active checkpoints
     const batch = db.batch();
@@ -93,7 +102,8 @@ export async function POST(req: Request) {
     const waveDoc: WaveDoc = {
       waveId: waveRef.id,
       waveNumber,
-      startedAtMs: nowMs,
+      announcedAtMs: nowMs,
+      startedAtMs,
       endsAtMs,
       closedAtMs: null,
       status: 'ACTIVE',
@@ -101,8 +111,9 @@ export async function POST(req: Request) {
       requireRotatingCode: verificationMode === 'PIN_REQUIRED',
       verificationMode,
       pinRotationSeconds,
+      requiresCheckpointScan,
       isRapidPulse,
-      requiredCheckpointsCount: 1,
+      requiredCheckpointsCount: requiresCheckpointScan ? 1 : 0,
       checkedInPlayerIds: [],
       exposedPlayerIds: [],
       exposedCount: 0,
@@ -118,20 +129,31 @@ export async function POST(req: Request) {
           waveId: waveDoc.waveId,
           waveNumber,
           status: 'ACTIVE',
-          startedAtMs: nowMs,
+          announcedAtMs: nowMs,
+          startedAtMs,
           endsAtMs,
           instructions,
           requireRotatingCode: verificationMode === 'PIN_REQUIRED',
           verificationMode,
           pinRotationSeconds,
+          requiresCheckpointScan,
           isRapidPulse,
           checkedInCount: 0,
           totalActiveAtStart,
           exposedCount: 0,
         },
+        ...(parsed.data.nextWaveIntervalMinutes !== undefined
+          ? {
+              nextWaveScheduledAtMs:
+                parsed.data.nextWaveIntervalMinutes > 0
+                  ? endsAtMs + parsed.data.nextWaveIntervalMinutes * 60 * 1000
+                  : null,
+            }
+          : {}),
         ...(isRapidPulse && state.pulseIntervalMinutes
           ? { nextPulseAtMs: nowMs + state.pulseIntervalMinutes * 60 * 1000 }
           : {}),
+        wavePreRollSeconds: preRollSec,
         serverTimeMs: nowMs,
         updatedAtMs: nowMs,
       },
@@ -157,11 +179,18 @@ export async function POST(req: Request) {
     }
     await clearBatch.commit().catch(() => undefined);
 
+    const durationLabel =
+      parsed.data.durationSeconds
+        ? `${parsed.data.durationSeconds}s`
+        : `${parsed.data.durationMinutes ?? 3}m`;
+
     await addPublicEvent(
       {
         type: 'WAVE_START',
         waveNumber,
-        message: `BLACKOUT WAVE ${waveNumber} ACTIVE — ${parsed.data.durationMinutes}m to scan an outdoor Checkpoint QR.`,
+        message: requiresCheckpointScan
+          ? `BLACKOUT WAVE ${waveNumber} LIVE (${durationLabel}) — Signals exposed & checkpoint scan active.`
+          : `BLACKOUT WAVE ${waveNumber} LIVE (${durationLabel}) — Target signals exposed on radar.`,
         attributionState: state.attributionMode,
       },
       nowMs
@@ -175,7 +204,8 @@ export async function POST(req: Request) {
       metadata: {
         waveId: waveDoc.waveId,
         waveNumber,
-        durationMinutes: parsed.data.durationMinutes,
+        durationMs,
+        requiresCheckpointScan,
         requireRotatingCode: parsed.data.requireRotatingCode,
         totalActiveAtStart,
       },
@@ -184,7 +214,7 @@ export async function POST(req: Request) {
     return NextResponse.json({
       ok: true,
       wave: waveDoc,
-      message: `Blackout Wave ${waveNumber} launched (${parsed.data.durationMinutes}m).`,
+      message: `Blackout Wave ${waveNumber} launched (${durationLabel} • ${requiresCheckpointScan ? 'Radar + Checkpoint' : 'Radar Only'}).`,
     });
   } catch (err) {
     console.error('[api/admin/waves/trigger]', err);

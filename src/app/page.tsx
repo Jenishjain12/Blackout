@@ -29,6 +29,7 @@ export default function EntryPage() {
   const [joinCode, setJoinCode] = useState('');
   const [step, setStep] = useState<'CODE' | 'RULES'>('CODE');
   const [rulesAccepted, setRulesAccepted] = useState(false);
+  const [gpsConsentAccepted, setGpsConsentAccepted] = useState(false);
   const [claimedName, setClaimedName] = useState<string | null>(null);
   const [scannerOpen, setScannerOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -79,14 +80,19 @@ export default function EntryPage() {
   };
 
   const handleAcceptRules = async () => {
-    if (!rulesAccepted) {
-      setError('Confirm the safety agreement before entering.');
+    if (!rulesAccepted || !gpsConsentAccepted) {
+      setError('Confirm both the safety agreement and live GPS consent before entering.');
       return;
     }
     setSubmitting(true);
     setError(null);
     try {
       await apiFetch('/api/player/accept-rules', {
+        method: 'POST',
+        requireAuth: true,
+        body: JSON.stringify({ accepted: true }),
+      });
+      await apiFetch('/api/play/gps-consent', {
         method: 'POST',
         requireAuth: true,
         body: JSON.stringify({ accepted: true }),
@@ -274,31 +280,31 @@ export default function EntryPage() {
                 <li className="flex items-start gap-2.5">
                   <span className="font-mono text-crimson-bright">01</span>
                   <span>
-                    <strong>Wristband & flap:</strong> Wear snugly on your wrist at all times; keep QR/code tucked inside the flap. Removing, covering, or damaging it triggers strikes and DQ.
+                    <strong>Back QR placement:</strong> Pin your A5 BLACKOUT QR placard flat and unobstructed on your <strong>outermost upper back</strong> (or back of your backpack). Loose jackets, hair, or straps must not cover it.
                   </span>
                 </li>
                 <li className="flex items-start gap-2.5">
                   <span className="font-mono text-crimson-bright">02</span>
                   <span>
-                    <strong>No props, contact, or running:</strong> Walk only; zero grabbing, cornering, blocking doorways, or toy weapons.
+                    <strong>No wall-camping or blocking:</strong> Pressing your back flat against walls, pillars, or trees to hide your QR — or using friends to block behind you — carries strikes and DQ.
                   </span>
                 </li>
                 <li className="flex items-start gap-2.5">
                   <span className="font-mono text-crimson-bright">03</span>
                   <span>
-                    <strong>No human shields, spies, or trackers:</strong> Friends cannot block your badge; bystanders cannot scout. AirTags/GPS trackers earn instant DQ.
+                    <strong>Zero contact:</strong> Walk only and scan cleanly from behind (~0.5–1.5m). No grabbing shoulders, pulling bags/shirts, or toy props.
                   </span>
                 </li>
                 <li className="flex items-start gap-2.5">
                   <span className="font-mono text-crimson-bright">04</span>
                   <span>
-                    <strong>Safe Zones & 5m buffer:</strong> Classrooms, labs, Gyandan Library, washrooms, and admin blocks stay safe (both feet inside; 5m no-ambush buffer at doorways).
+                    <strong>Blackout Wave radar:</strong> Target locations stay dark between waves and light up live ONLY during active Blackout Waves — then vanish again.
                   </span>
                 </li>
                 <li className="flex items-start gap-2.5">
                   <span className="font-mono text-crimson-bright">05</span>
                   <span>
-                    <strong>Waves, dead phones & fair play:</strong> Missing 2 consecutive Blackout Waves risks DQ. Target dead battery does not block a hunter scan. Disputes never pause the whole game.
+                    <strong>No-Entry Safe Zones (Instant Elimination):</strong> Classrooms, labs, Gyandan Resource Centre library, and washrooms are strictly OFF-LIMITS during active play. Verified GPS inside triggers immediate elimination — ask a Marshal for a 10m exemption for emergencies.
                   </span>
                 </li>
               </ul>
@@ -338,7 +344,35 @@ export default function EntryPage() {
 
               <button
                 type="button"
-                disabled={!rulesAccepted || submitting}
+                onClick={() => {
+                  setGpsConsentAccepted((v) => !v);
+                  setError(null);
+                }}
+                className={cn(
+                  'touch-target mt-2.5 flex w-full items-center gap-3 border px-3.5 py-3 text-left text-xs transition',
+                  gpsConsentAccepted
+                    ? 'border-emerald-signal bg-emerald-signal/10 text-ink'
+                    : 'border-hairline-active bg-carbon text-titanium hover:border-ink'
+                )}
+              >
+                <span
+                  className={cn(
+                    'flex h-5 w-5 shrink-0 items-center justify-center border',
+                    gpsConsentAccepted
+                      ? 'border-emerald-signal bg-emerald-signal text-obsidian'
+                      : 'border-hairline-active bg-obsidian'
+                  )}
+                >
+                  {gpsConsentAccepted && <Check className="h-3.5 w-3.5 stroke-[3]" />}
+                </span>
+                <span>
+                  I consent to live browser GPS tracking during this ~4-hour game (visible to coordinators, my assigned hunter, and during brief post-wave radar sweeps; deleted after the event).
+                </span>
+              </button>
+
+              <button
+                type="button"
+                disabled={!rulesAccepted || !gpsConsentAccepted || submitting}
                 onClick={handleAcceptRules}
                 className="touch-target mt-4 flex w-full items-center justify-center gap-2 bg-crimson px-5 py-3.5 font-mono text-xs font-semibold uppercase tracking-[0.2em] text-ink transition hover:bg-crimson-bright disabled:cursor-not-allowed disabled:opacity-40"
               >

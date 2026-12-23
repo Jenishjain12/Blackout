@@ -86,7 +86,7 @@ export function ComplianceWarningModal({
               </p>
 
               <p className="mt-3 text-xs leading-relaxed text-crimson-bright">
-                Do not remove or cover your badge outside or inside Safe Zones. A repeat confirmed violation may result in immediate disqualification.
+                Do not remove, cover, or press your back QR placard against walls/pillars. A repeat confirmed violation may result in immediate disqualification.
               </p>
 
               {error && (
@@ -117,7 +117,7 @@ export function ComplianceWarningModal({
                   {confirmed && <Check className="h-3.5 w-3.5 stroke-[3]" />}
                 </span>
                 <span>
-                  I have restored my wristband/badge visibly and understand the next confirmed violation can result in disqualification.
+                  I have restored my back QR placard flat and unobstructed and understand the next confirmed violation can result in disqualification.
                 </span>
               </button>
 

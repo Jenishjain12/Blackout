@@ -77,6 +77,22 @@
       "fields": [
         { "fieldPath": "expiresAtMs", "order": "ASCENDING" }
       ]
+    },
+    {
+      "collectionGroup": "player_locations",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "isDemo", "order": "ASCENDING" },
+        { "fieldPath": "serverUpdatedAtMs", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "geo_zones",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "active", "order": "ASCENDING" },
+        { "fieldPath": "type", "order": "ASCENDING" }
+      ]
     }
   ],
   "fieldOverrides": []

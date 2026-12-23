@@ -57,7 +57,29 @@ export default function MarshalPage() {
   const [loginBusy, setLoginBusy] = useState(false);
   const [loginError, setLoginError] = useState<string | null>(null);
 
-  const [tab, setTab] = useState<'LOOKUP' | 'MANUAL_TAG' | 'COMPLIANCE' | 'DISPUTES'>('LOOKUP');
+  const [tab, setTab] = useState<'LOOKUP' | 'MANUAL_TAG' | 'COMPLIANCE' | 'RESTRICTED' | 'DISPUTES'>('LOOKUP');
+  const [restrictedList, setRestrictedList] = useState<
+    Array<{
+      playerId: string;
+      publicCode: string;
+      displayName: string;
+      branch: string;
+      year: string;
+      restrictionCount: number;
+      restriction: {
+        zoneName: string;
+        triggeredAtMs: number;
+        accuracyMeters: number;
+        appealNote?: string | null;
+        appealStatus?: string;
+      } | null;
+      lastLocation: {
+        accuracyMeters: number;
+        serverUpdatedAtMs: number;
+      } | null;
+    }>
+  >([]);
+  const [releaseBusyId, setReleaseBusyId] = useState<string | null>(null);
   const [query, setQuery] = useState('');
   const [players, setPlayers] = useState<MarshalPlayerRow[]>([]);
   const [disputes, setDisputes] = useState<DisputeDoc[]>([]);
@@ -65,7 +87,7 @@ export default function MarshalPage() {
   const [openComplianceCount, setOpenComplianceCount] = useState(0);
   const [complianceBusyId, setComplianceBusyId] = useState<string | null>(null);
   const [flagPlayerId, setFlagPlayerId] = useState('');
-  const [flagReason, setFlagReason] = useState<ComplianceReason>('WRISTBAND_REMOVED');
+  const [flagReason, setFlagReason] = useState<ComplianceReason>('BACK_QR_REMOVED');
   const [flagNote, setFlagNote] = useState('');
   const [flagImmediateWarn, setFlagImmediateWarn] = useState(true);
   const [flagBusy, setFlagBusy] = useState(false);
@@ -136,12 +158,43 @@ export default function MarshalPage() {
     }
   }, []);
 
+  const fetchRestricted = useCallback(async () => {
+    try {
+      const res = await apiFetch<{
+        ok: true;
+        restricted: typeof restrictedList;
+      }>('/api/marshal/restricted');
+      setRestrictedList(res.restricted);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const handleReleaseRestricted = async (playerId: string) => {
+    setReleaseBusyId(playerId);
+    try {
+      const res = await apiFetch<{ ok: true; message: string }>(
+        `/api/marshal/players/${playerId}/release`,
+        { method: 'POST', body: JSON.stringify({ note: 'Verified safe outside Red Zone.' }) }
+      );
+      showToast(res.message);
+      void fetchRestricted();
+      void fetchLookup(query);
+    } catch (err) {
+      const e = err as ApiFetchError;
+      showToast(e.message || 'Release failed.', 'err');
+    } finally {
+      setReleaseBusyId(null);
+    }
+  };
+
   useEffect(() => {
     if (!authenticated) return;
     void fetchLookup('');
     void fetchDisputes();
     void fetchCompliance();
-  }, [authenticated, fetchLookup, fetchDisputes, fetchCompliance]);
+    void fetchRestricted();
+  }, [authenticated, fetchLookup, fetchDisputes, fetchCompliance, fetchRestricted]);
 
   const handleMarshalSpotFlag = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -401,13 +454,13 @@ export default function MarshalPage() {
         </button>
       </header>
 
-      {/* 4 Big Thumb-Friendly Tabs */}
-      <nav className="grid grid-cols-4 border-b border-hairline bg-obsidian">
+      {/* 5 Big Thumb-Friendly Tabs */}
+      <nav className="grid grid-cols-5 border-b border-hairline bg-obsidian">
         <button
           type="button"
           onClick={() => setTab('LOOKUP')}
           className={cn(
-            'touch-target border-b-2 py-3 font-mono text-[10px] font-semibold uppercase tracking-[0.1em]',
+            'touch-target border-b-2 py-3 font-mono text-[9px] font-semibold uppercase tracking-[0.06em]',
             tab === 'LOOKUP'
               ? 'border-amber-signal bg-graphite text-ink'
               : 'border-transparent text-muted'
@@ -419,7 +472,7 @@ export default function MarshalPage() {
           type="button"
           onClick={() => setTab('MANUAL_TAG')}
           className={cn(
-            'touch-target border-b-2 py-3 font-mono text-[10px] font-semibold uppercase tracking-[0.1em]',
+            'touch-target border-b-2 py-3 font-mono text-[9px] font-semibold uppercase tracking-[0.06em]',
             tab === 'MANUAL_TAG'
               ? 'border-crimson bg-graphite text-ink'
               : 'border-transparent text-muted'
@@ -434,7 +487,7 @@ export default function MarshalPage() {
             void fetchCompliance();
           }}
           className={cn(
-            'touch-target border-b-2 py-3 font-mono text-[10px] font-semibold uppercase tracking-[0.1em]',
+            'touch-target border-b-2 py-3 font-mono text-[9px] font-semibold uppercase tracking-[0.06em]',
             tab === 'COMPLIANCE'
               ? 'border-amber-signal bg-graphite text-ink'
               : 'border-transparent text-muted'
@@ -445,17 +498,32 @@ export default function MarshalPage() {
         <button
           type="button"
           onClick={() => {
+            setTab('RESTRICTED');
+            void fetchRestricted();
+          }}
+          className={cn(
+            'touch-target border-b-2 py-3 font-mono text-[9px] font-semibold uppercase tracking-[0.06em]',
+            tab === 'RESTRICTED'
+              ? 'border-crimson bg-graphite text-ink'
+              : 'border-transparent text-muted'
+          )}
+        >
+          Red Zone{restrictedList.length > 0 ? ` (${restrictedList.length})` : ''}
+        </button>
+        <button
+          type="button"
+          onClick={() => {
             setTab('DISPUTES');
             void fetchDisputes();
           }}
           className={cn(
-            'touch-target border-b-2 py-3 font-mono text-[10px] font-semibold uppercase tracking-[0.1em]',
+            'touch-target border-b-2 py-3 font-mono text-[9px] font-semibold uppercase tracking-[0.06em]',
             tab === 'DISPUTES'
               ? 'border-amber-signal bg-graphite text-ink'
               : 'border-transparent text-muted'
           )}
         >
-          Disputes ({disputes.filter((d) => d.status === 'OPEN').length})
+          Disp ({disputes.filter((d) => d.status === 'OPEN').length})
         </button>
       </nav>
 
@@ -591,6 +659,33 @@ export default function MarshalPage() {
                         >
                           <ShieldAlert className="h-3.5 w-3.5" />
                           Flag Badge
+                        </button>
+                      )}
+
+                      {(p.status === 'ALIVE' || p.status === 'CHECKED_IN') && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              const res = await apiFetch<{ ok: true; message: string }>(
+                                `/api/marshal/players/${p.playerId}/safe-zone-exempt`,
+                                {
+                                  method: 'POST',
+                                  body: JSON.stringify({
+                                    durationMinutes: 10,
+                                    reason: 'WASHROOM',
+                                  }),
+                                }
+                              );
+                              showToast(res.message);
+                            } catch (err) {
+                              const e = err as ApiFetchError;
+                              showToast(e.message || 'Exemption failed.', 'err');
+                            }
+                          }}
+                          className="touch-target flex flex-1 items-center justify-center gap-1.5 border border-emerald-signal/50 bg-emerald-signal/10 px-3 py-2 font-mono text-[10px] font-semibold uppercase tracking-wider text-emerald-bright"
+                        >
+                          Exempt 10m
                         </button>
                       )}
 
@@ -753,7 +848,7 @@ export default function MarshalPage() {
                 maxLength={280}
                 value={flagNote}
                 onChange={(e) => setFlagNote(e.target.value)}
-                placeholder="Brief observation (e.g., wristband in pocket near OAT)..."
+                placeholder="Brief observation (e.g., back QR covered by bag strap near OAT)..."
                 className="touch-target border border-hairline-active bg-obsidian px-3 text-xs text-ink"
               />
 
@@ -824,6 +919,48 @@ export default function MarshalPage() {
                 </p>
               )}
             </div>
+          </div>
+        )}
+
+        {/* TAB: RESTRICTED (RED ZONE LOCKS) */}
+        {tab === 'RESTRICTED' && (
+          <div className="flex flex-col gap-3">
+            {restrictedList.map((r) => (
+              <div key={r.playerId} className="border border-crimson/60 bg-graphite p-4">
+                <div className="flex items-center justify-between font-mono text-[10px] uppercase">
+                  <span className="font-bold text-crimson-bright">
+                    {r.restriction?.zoneName || 'Red Zone'}
+                  </span>
+                  <span className="tabular text-muted">
+                    {r.lastLocation ? `±${r.lastLocation.accuracyMeters}m` : 'No fix'}
+                  </span>
+                </div>
+                <p className="mt-1 text-sm font-bold text-ink">
+                  {r.publicCode} — {r.displayName}
+                </p>
+                <p className="font-mono text-[10px] text-titanium">
+                  {r.branch} • {r.year} • Lock #{r.restrictionCount}
+                </p>
+                {r.restriction?.appealNote && (
+                  <p className="mt-2 border border-amber-signal/50 bg-amber-signal/10 p-2 text-xs text-ink">
+                    Appeal: {r.restriction.appealNote}
+                  </p>
+                )}
+                <button
+                  type="button"
+                  disabled={releaseBusyId === r.playerId}
+                  onClick={() => void handleReleaseRestricted(r.playerId)}
+                  className="touch-target mt-3 w-full bg-emerald-signal py-2.5 font-mono text-[11px] font-bold uppercase tracking-wider text-obsidian disabled:opacity-40"
+                >
+                  {releaseBusyId === r.playerId ? 'Releasing...' : 'Verify Safe & Release'}
+                </button>
+              </div>
+            ))}
+            {restrictedList.length === 0 && (
+              <p className="py-10 text-center text-xs text-muted">
+                No players are currently restricted by Red Zones.
+              </p>
+            )}
           </div>
         )}
 

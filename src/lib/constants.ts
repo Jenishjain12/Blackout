@@ -25,44 +25,116 @@ export const COMPLIANCE_COOLDOWN_MS = 5 * 60 * 1000; // 5 minutes after dismissa
 export const COMPLIANCE_MAX_REPORTS_PER_GAME = 4;
 
 export const COMPLIANCE_REASON_LABELS: Record<ComplianceReason, string> = {
-  WRISTBAND_REMOVED: 'Wristband Removed',
-  QR_COVERED_OR_HIDDEN: 'QR / Code Covered',
-  REFUSED_SCAN: 'Refused Scan',
-  BADGE_TAMPERED: 'Badge Tampered',
+  BACK_QR_REMOVED: 'Back QR Placard Removed',
+  BACK_QR_COVERED_OR_BAG: 'Covered by Backpack / Jacket / Hair',
+  WALL_PINNING_BLOCK: 'Pressing Back Against Wall / Pillar',
+  REFUSED_SCAN: 'Refused Access / Turned Away Blocking Scan',
+  BADGE_TAMPERED: 'Damaged / Folded / Glare-Taped QR',
   BLOCKING_OR_SHIELD: 'Human Shield / Blocking',
   EXTERNAL_COLLUSION: 'External Collusion / Spies',
   UNAUTHORIZED_TRACKER: 'Unauthorized Tracker (Critical)',
   OTHER: 'Other Compliance Issue',
+  // Legacy labels mapped cleanly for older DB records
+  WRISTBAND_REMOVED: 'Back QR Placard Removed (Legacy)',
+  QR_COVERED_OR_HIDDEN: 'QR Covered / Hidden (Legacy)',
 };
 
 export const COMPLIANCE_DEFAULT_WARNING_MESSAGES: Record<ComplianceReason, string> = {
-  WRISTBAND_REMOVED:
-    'Wear your wristband visibly on your wrist at all times. Removing or pocketing it is a rule violation.',
-  QR_COVERED_OR_HIDDEN:
-    'Keep your QR badge and 4-digit backup code unobstructed and accessible behind the foldable flap.',
+  BACK_QR_REMOVED:
+    'Wear your A5 BLACKOUT QR placard flat and unobstructed on your outermost upper back (or back of your backpack). Removing it is a rule violation.',
+  BACK_QR_COVERED_OR_BAG:
+    'Keep loose jackets, hair, bags, or straps clear of your back QR placard and 4-digit backup code at all times.',
+  WALL_PINNING_BLOCK:
+    'Do not deliberately press your back flat against walls, pillars, or trees to hide your QR placard.',
   REFUSED_SCAN:
-    'When cleanly approached outside a Safe Zone, you must allow verification of your badge without blocking or arguing.',
+    'When cleanly approached from behind outside a Safe Zone, do not block or turn away to refuse a valid back QR scan.',
   BADGE_TAMPERED:
-    'Your badge must remain intact and scannable. Report accidental damage immediately to a Marshal desk.',
+    'Your back QR placard must remain flat, intact, and matte-readable. Report accidental damage immediately to a Marshal desk.',
   BLOCKING_OR_SHIELD:
-    'Friends may not form human walls, lock arms, or pin opponents to block a fair scan.',
+    'Friends may not form human walls, lock arms, or stand behind you to block a fair scan.',
   EXTERNAL_COLLUSION:
     'Unregistered bystanders may not scout, relay locations, or share screenshots of players or checkpoints.',
   UNAUTHORIZED_TRACKER:
     'AirTags, Bluetooth/GPS trackers, and searching personal bags are strictly prohibited and carry instant disqualification.',
   OTHER:
-    'Follow all BLACKOUT badge visibility and fair-play rules. A repeat confirmed violation may lead to disqualification.',
+    'Follow all BLACKOUT back-placard visibility and fair-play rules. A repeat confirmed violation may lead to disqualification.',
+  WRISTBAND_REMOVED:
+    'Wear your A5 BLACKOUT QR placard flat and unobstructed on your outermost upper back at all times.',
+  QR_COVERED_OR_HIDDEN:
+    'Keep loose jackets, hair, or backpacks clear of your back QR placard and 4-digit backup code.',
 };
 
 export const DEFAULT_PIN_ROTATION_SECONDS = 300; // 5 minutes
 export const DEFAULT_AUTO_DQ_MISSED_WAVES = 2;
 export const DEVICE_SESSION_COOKIE_NAME = 'blackout_device_session';
+
+// GPS Tracking Presets (quota-friendly Spark default!)
+export const GPS_PRESET_CONFIG = {
+  SPARK_SAVER_60S: {
+    label: 'Spark Saver (60s)',
+    uploadIntervalSec: 60,
+    minMoveMeters: 25,
+    minThrottleSec: 25,
+  },
+  BALANCED_20S: {
+    label: 'Balanced (20s)',
+    uploadIntervalSec: 20,
+    minMoveMeters: 12,
+    minThrottleSec: 10,
+  },
+  FINALE_8S: {
+    label: 'Finale Chase (8s)',
+    uploadIntervalSec: 8,
+    minMoveMeters: 6,
+    minThrottleSec: 5,
+  },
+} as const;
+
+export const DEFAULT_GPS_SETTINGS = {
+  gpsEnabled: true,
+  trackingPreset: 'SPARK_SAVER_60S' as const,
+  // Intentionally uncalibrated approximate city-level center — Admin MUST calibrate in /admin → Zones & GPS
+  campusCenter: {
+    lat: 26.82,
+    lng: 75.86,
+    defaultZoom: 17,
+    isCalibrated: false,
+  },
+  maxAllowedAccuracyMeters: 35,
+  redZoneEdgeBufferMeters: 0,
+  redZoneConsecutiveHitsRequired: 2,
+  redZoneGraceSeconds: 12,
+  redZoneEnforcementMode: 'LOCK_UNTIL_RELEASE' as const,
+  restrictionReleaseMode: 'MARSHAL_OR_ADMIN_APPROVAL' as const,
+  safeZonePolicy: 'ELIMINATE_IMMEDIATELY' as const,
+  safeZoneMaxAccuracyMeters: 25,
+  safeZoneEdgeBufferMeters: 3,
+  safeZoneLiveHitsRequired: 1,
+  safeZoneRevealHitsRequired: 1,
+  dualFinalistViolationMode: 'ADMIN_REVIEW' as const,
+  hunterVisibilityMode: 'WAVE_ONLY_LIVE' as const,
+  targetFuzzMeters: 0,
+  waveRadarRefreshSeconds: 10,
+  waveDurationSeconds: 180,
+  waveIntervalMinutes: 20,
+  waveEndLastPinGraceSeconds: 0,
+  waveAlsoShowsAnonymousCrowd: false,
+  autoRevealAfterWave: false,
+  revealDurationSeconds: 10,
+  revealIdentityMode: 'TARGET_HIGHLIGHTED' as const,
+  maxSnapshotAgeSeconds: 120,
+  marshalCanViewAllGps: false,
+  teleportSpeedThresholdMps: 12,
+};
+
+export const REVEAL_EXPIRY_GRACE_MS = 2000;
+export const GPS_SAFE_HYSTERESIS_METERS = 10;
 export const GENERIC_BADGE_ERROR_MESSAGE =
   'Invalid or inactive badge — verify your assigned target or ask a Marshal if this badge looks replaced.';
 export const GENERIC_CLAIM_ERROR_MESSAGE = 'Invalid or already claimed code.';
 
 export const COMPLIANCE_REMINDER_BROADCAST =
-  'Event Control: Keep wristbands visible on your wrist at all times. Violations carry strikes and removal.';
+  'Event Control: Keep your A5 back QR placard flat and unobstructed on your outermost upper back or backpack. Violations carry strikes and removal.';
 
 export const PHASE_LABELS: Record<GamePhase, string> = {
   LOBBY: 'STANDBY LOBBY',

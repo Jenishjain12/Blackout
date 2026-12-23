@@ -2,12 +2,19 @@
 
 import { useEffect, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Award, Maximize2, Minimize2, Radio, Trophy, WifiOff } from 'lucide-react';
+import { Award, Maximize2, Minimize2, Radar, Radio, Trophy, Volume2, VolumeX, WifiOff } from 'lucide-react';
 import { PhaseBadge } from '@/components/PhaseBadge';
 import { SectorMapSvg } from '@/components/SectorMapSvg';
+import { TacticalRadarMap, type RadarMarker } from '@/components/TacticalRadarMap';
+import { AwardsCeremonyOverlay } from '@/components/AwardsCeremonyOverlay';
+import { ReplayPlayer } from '@/components/ReplayPlayer';
+import { ScreenEdgePulse } from '@/components/ScreenEdgePulse';
 import { usePublicGameStream } from '@/hooks/useRealtimeGame';
+import { usePlayerSensory } from '@/hooks/usePlayerSensory';
 import { useServerClock } from '@/hooks/useServerClock';
+import { unlockSensoryAudio } from '@/lib/player-sensory';
 import { cn, formatCountdown, formatTimeIST } from '@/lib/cn';
+import type { CeremonySlide, ReplayFullPayload } from '@/types/game';
 
 /**
  * 16:9 Widescreen Public LED Ticker (`/display`).
@@ -16,9 +23,93 @@ import { cn, formatCountdown, formatTimeIST } from '@/lib/cn';
  * zero private tokens, zero hunter->target edges.
  */
 export default function DisplayPage() {
-  const { gameState, sectors, events, connected } = usePublicGameStream(25);
-  const { nowMs } = useServerClock(gameState?.serverTimeMs);
+  const { gameState, sectors, geoZones, events, connected } = usePublicGameStream(25);
+  const { nowMs, offsetMs } = useServerClock(gameState?.serverTimeMs);
+  const {
+    prefs: stageSensory,
+    updatePrefs: updateStageSensory,
+    preRollRemainingMs,
+  } = usePlayerSensory({
+    gameState,
+    player: null,
+    clockOffsetMs: offsetMs,
+    stageMode: true,
+  });
+  const stageAudioOn = stageSensory.mode === 'SOUND_AND_HAPTICS';
   const [fullscreen, setFullscreen] = useState(false);
+  const [revealBlips, setRevealBlips] = useState<
+    Array<{
+      ephemId: string;
+      lat: number;
+      lng: number;
+      isRestricted: boolean;
+      publicCode?: string;
+    }>
+  >([]);
+  const [ceremonySlides, setCeremonySlides] = useState<CeremonySlide[]>([]);
+  const [replayPayload, setReplayPayload] = useState<ReplayFullPayload | null>(null);
+
+  const ceremonyActive = Boolean(gameState?.displayAwardsCarouselActive);
+  const replayActive = Boolean(gameState?.displayReplayActive);
+
+  useEffect(() => {
+    if (!replayActive) {
+      setReplayPayload(null);
+      return;
+    }
+    fetch('/api/display/replay', { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { replay?: ReplayFullPayload } | null) => {
+        if (d?.replay) setReplayPayload(d.replay);
+      })
+      .catch(() => undefined);
+  }, [replayActive]);
+
+  useEffect(() => {
+    if (!ceremonyActive) {
+      setCeremonySlides([]);
+      return;
+    }
+    fetch('/api/display/awards', { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { slides?: CeremonySlide[] } | null) => {
+        if (d?.slides) setCeremonySlides(d.slides);
+      })
+      .catch(() => undefined);
+  }, [ceremonyActive]);
+
+  const activeReveal = gameState?.activeReveal;
+  const revealRemainingMs = activeReveal ? Math.max(0, activeReveal.expiresAtMs - nowMs) : 0;
+  const revealLive = Boolean(activeReveal && revealRemainingMs > 0);
+
+  useEffect(() => {
+    if (!revealLive || !activeReveal?.revealId) {
+      setRevealBlips([]);
+      return;
+    }
+    let cancelled = false;
+    fetch('/api/display/reveal', { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { points?: typeof revealBlips } | null) => {
+        if (!cancelled && d?.points) setRevealBlips(d.points);
+      })
+      .catch(() => {
+        if (!cancelled) setRevealBlips([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [revealLive, activeReveal?.revealId]);
+
+  const revealMarkers: RadarMarker[] = revealBlips.map((b) => ({
+    id: b.ephemId,
+    lat: b.lat,
+    lng: b.lng,
+    radius: b.isRestricted ? 9 : 6,
+    color: b.isRestricted ? '#EF4444' : '#F4F4F5',
+    pulse: b.isRestricted,
+    label: b.publicCode,
+  }));
 
   // Screen Wake Lock so the auditorium laptop never dims mid-game
   useEffect(() => {
@@ -124,6 +215,28 @@ export default function DisplayPage() {
 
         {/* Right Controls */}
         <div className="flex items-center gap-3">
+          <button
+            type="button"
+            title="Unmute Stage Audio on EITHER /display OR /admin/cast (Auto-Fire) — not both on the same PA mixer."
+            onClick={() => {
+              const next = {
+                ...stageSensory,
+                mode: stageAudioOn ? ('OFF' as const) : ('SOUND_AND_HAPTICS' as const),
+                volumeProfile: 'NORMAL_75' as const,
+              };
+              if (!stageAudioOn) unlockSensoryAudio(next);
+              updateStageSensory(next);
+            }}
+            className={cn(
+              'inline-flex h-10 items-center gap-1.5 border px-3 font-mono text-[10px] font-bold uppercase tracking-wider',
+              stageAudioOn
+                ? 'border-emerald-signal bg-emerald-signal/15 text-emerald-bright'
+                : 'border-hairline bg-carbon text-titanium hover:border-ink hover:text-ink'
+            )}
+          >
+            {stageAudioOn ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
+            {stageAudioOn ? 'STAGE AUDIO: LIVE' : 'STAGE AUDIO: MUTED'}
+          </button>
           {!connected && (
             <span className="inline-flex items-center gap-1.5 border border-amber-signal/60 bg-amber-signal/10 px-2.5 py-1 font-mono text-[10px] uppercase tracking-wider text-amber-bright">
               <WifiOff className="h-3.5 w-3.5" />
@@ -157,11 +270,16 @@ export default function DisplayPage() {
             <div className="flex items-center justify-between px-6 py-2 font-mono text-sm font-bold uppercase tracking-[0.18em]">
               <span className="flex items-center gap-2">
                 <Radio className="h-4 w-4 animate-pulse" />
-                BLACKOUT WAVE {gameState?.activeWave?.waveNumber} ACTIVE — SCAN ANY OUTDOOR CHECKPOINT QR
+                {preRollRemainingMs > 0
+                  ? `WAVE #${gameState?.activeWave?.waveNumber} IN ${(preRollRemainingMs / 1000).toFixed(1)}s — SYNCING HORNS`
+                  : gameState?.activeWave?.requiresCheckpointScan === false
+                    ? `WAVE #${gameState?.activeWave?.waveNumber} ACTIVE — TARGET SIGNALS LIVE (${formatCountdown(waveRemainingMs)})`
+                    : `BLACKOUT WAVE #${gameState?.activeWave?.waveNumber} ACTIVE — SIGNALS LIVE & CHECKPOINT OPEN`}
               </span>
               <span className="tabular">
-                {gameState?.activeWave?.checkedInCount ?? 0} /{' '}
-                {gameState?.activeWave?.totalActiveAtStart ?? totalBase} CHECKED IN
+                {gameState?.activeWave?.requiresCheckpointScan === false
+                  ? 'MANHUNT RADAR'
+                  : `${gameState?.activeWave?.checkedInCount ?? 0} / ${gameState?.activeWave?.totalActiveAtStart ?? totalBase} CHECKED IN`}
               </span>
             </div>
           </motion.div>
@@ -332,6 +450,67 @@ export default function DisplayPage() {
         )}
       </AnimatePresence>
 
+      {/* CINEMATIC GLOBAL REVEAL RADAR SWEEP OVERLAY */}
+      <AnimatePresence>
+        {revealLive && activeReveal && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 flex flex-col bg-obsidian/95 p-6 backdrop-blur-sm"
+          >
+            <div className="flex shrink-0 items-center justify-between border-b border-amber-signal pb-3">
+              <div className="flex items-center gap-3 text-amber-bright">
+                <Radar className="h-6 w-6 animate-pulse" />
+                <div>
+                  <p className="font-mono text-lg font-bold uppercase tracking-[0.24em]">
+                    GLOBAL RADAR SWEEP
+                  </p>
+                  <p className="font-mono text-[11px] uppercase tracking-[0.18em] text-ink/80">
+                    {activeReveal.restrictedCount} RESTRICTED (RED ZONE) •{' '}
+                    {activeReveal.safeZoneEliminatedCount ?? 0} ELIMINATED (SAFE ZONE)
+                  </p>
+                </div>
+              </div>
+              <span className="tabular font-mono text-5xl font-bold text-amber-bright">
+                {(revealRemainingMs / 1000).toFixed(1)}s
+              </span>
+            </div>
+
+            <div className="relative mt-4 min-h-0 flex-1">
+              <TacticalRadarMap
+                center={{
+                  lat: gameState?.gpsPublicConfig?.campusCenter.lat ?? 26.82,
+                  lng: gameState?.gpsPublicConfig?.campusCenter.lng ?? 75.86,
+                }}
+                zoom={gameState?.gpsPublicConfig?.campusCenter.defaultZoom ?? 17}
+                zones={geoZones}
+                sectors={sectors}
+                markers={revealMarkers}
+                safeZonePolicy={
+                  gameState?.gpsPublicConfig?.safeZonePolicy ?? 'ELIMINATE_IMMEDIATELY'
+                }
+                interactive={false}
+                className="h-full w-full"
+              />
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* FULL-BLEED 60S CINEMATIC REPLAY */}
+      {replayActive && replayPayload && (
+        <ReplayPlayer
+          payload={replayPayload}
+          fullscreenLedMode
+          autoStart
+          defaultLoop
+        />
+      )}
+
+      {/* STAGE AWARDS CEREMONY CAROUSEL */}
+      <AwardsCeremonyOverlay active={ceremonyActive} slides={ceremonySlides} />
+
       {/* CHAMPION / TOP HUNTER Full-Screen Podium Overlay */}
       <AnimatePresence>
         {phase === 'ENDED' && (
@@ -378,6 +557,7 @@ export default function DisplayPage() {
           </motion.div>
         )}
       </AnimatePresence>
+      <ScreenEdgePulse />
     </main>
   );
 }

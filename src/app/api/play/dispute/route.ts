@@ -36,14 +36,23 @@ export async function POST(req: NextRequest) {
   const nowMs = Date.now();
 
   try {
-    if (player.status !== 'ELIMINATED' || !player.eliminatedAtMs || !player.eliminatedById) {
+    const isZoneDriftAppeal =
+      parsed.data.reason === 'SAFE_ZONE_GPS_DRIFT' &&
+      player.status === 'DISQUALIFIED' &&
+      (player.eliminationMethod === 'SAFE_ZONE_VIOLATION' ||
+        player.eliminationMethod === 'RED_ZONE_ELIMINATION');
+
+    if (
+      !isZoneDriftAppeal &&
+      (player.status !== 'ELIMINATED' || !player.eliminatedAtMs || !player.eliminatedById)
+    ) {
       return NextResponse.json(
         { error: 'Disputes can only be filed immediately after an elimination.' },
         { status: 409 }
       );
     }
 
-    if (nowMs - player.eliminatedAtMs > DISPUTE_WINDOW_MS) {
+    if (!player.eliminatedAtMs || nowMs - player.eliminatedAtMs > DISPUTE_WINDOW_MS) {
       return NextResponse.json(
         { error: 'The 5-minute self-service dispute window has expired. Contact a Marshal directly.' },
         { status: 409 }
@@ -91,8 +100,8 @@ export async function POST(req: NextRequest) {
       eliminationEventId: player.eliminationEventId || '',
       reporterPlayerId: player.playerId,
       reporterName: player.displayName,
-      hunterPlayerId: player.eliminatedById,
-      hunterName: player.eliminatedByName || 'Unknown',
+      hunterPlayerId: player.eliminatedById || 'SYSTEM_ZONE_ENGINE',
+      hunterName: player.eliminatedByName || 'Zone Enforcement',
       inheritedTargetId,
       sectorName,
       reason: parsed.data.reason,

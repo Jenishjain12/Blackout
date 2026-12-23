@@ -48,7 +48,13 @@ export const sectorCheckInSchema = z
 
 export const disputeRequestSchema = z
   .object({
-    reason: z.enum(['SAFE_ZONE', 'PHYSICAL_CONTACT', 'ACCIDENTAL_SCAN', 'OTHER']),
+    reason: z.enum([
+      'SAFE_ZONE',
+      'SAFE_ZONE_GPS_DRIFT',
+      'PHYSICAL_CONTACT',
+      'ACCIDENTAL_SCAN',
+      'OTHER',
+    ]),
     note: z.string().trim().min(4, 'Add a brief note explaining the violation.').max(280),
   })
   .strict();
@@ -151,12 +157,16 @@ export const adminBuildLoopSchema = z
 
 export const adminTriggerWaveSchema = z
   .object({
-    durationMinutes: z.number().min(1).max(60).default(12),
+    durationMinutes: z.number().min(0.5).max(60).optional(),
+    durationSeconds: z.number().int().min(15).max(3600).optional(),
+    requiresCheckpointScan: z.boolean().optional().default(true),
     instructions: z.string().trim().max(240).optional(),
     requireRotatingCode: z.boolean().optional().default(false),
     verificationMode: z.enum(['PIN_REQUIRED', 'STATIC_QR_ONLY']).optional(),
     pinRotationSeconds: z.number().int().min(0).max(900).optional(),
     isRapidPulse: z.boolean().optional().default(false),
+    nextWaveIntervalMinutes: z.number().int().min(0).max(120).optional(),
+    preRollSeconds: z.number().int().min(0).max(10).optional().default(3),
   })
   .strict();
 
@@ -241,14 +251,18 @@ export const adminDemoSimulateSchema = z
 // ==============================================================================
 
 export const complianceReasonSchema = z.enum([
-  'WRISTBAND_REMOVED',
-  'QR_COVERED_OR_HIDDEN',
+  'BACK_QR_REMOVED',
+  'BACK_QR_COVERED_OR_BAG',
+  'WALL_PINNING_BLOCK',
   'REFUSED_SCAN',
   'BADGE_TAMPERED',
   'BLOCKING_OR_SHIELD',
   'EXTERNAL_COLLUSION',
   'UNAUTHORIZED_TRACKER',
   'OTHER',
+  // Legacy compatibility
+  'WRISTBAND_REMOVED',
+  'QR_COVERED_OR_HIDDEN',
 ]);
 
 /**
@@ -303,7 +317,7 @@ export const adminComplianceResolveSchema = z
 
 export const adminDirectWarnSchema = z
   .object({
-    reason: complianceReasonSchema.default('WRISTBAND_REMOVED'),
+    reason: complianceReasonSchema.default('BACK_QR_REMOVED'),
     adminMessage: z.string().trim().max(280).optional(),
     actionNote: z.string().trim().max(240).optional().default(''),
     broadcastReminder: z.boolean().optional().default(false),
@@ -337,5 +351,269 @@ export const adminBulkDqPendingSchema = z
   .object({
     playerIds: z.array(z.string().trim().min(1).max(100)).min(1).max(100),
     reason: z.string().trim().max(200).optional().default('Missed 2 consecutive Blackout Waves'),
+  })
+  .strict();
+
+// ==============================================================================
+// LIVE GPS RADAR, GLOBAL REVEAL & RED ZONE RESTRICTION SCHEMAS
+// ==============================================================================
+
+export const geoPointSchema = z
+  .object({
+    lat: z.number().finite().min(-90).max(90),
+    lng: z.number().finite().min(-180).max(180),
+  })
+  .strict();
+
+export const playLocationSchema = z
+  .object({
+    lat: z.number().finite().min(-90).max(90).optional(),
+    lng: z.number().finite().min(-180).max(180).optional(),
+    accuracyMeters: z.number().finite().min(0).max(10_000).optional(),
+    headingDeg: z.number().finite().min(0).max(360).nullable().optional(),
+    speedMps: z.number().finite().min(0).max(200).nullable().optional(),
+    clientTimestamp: z.number().finite().positive().optional(),
+    permissionState: z.enum(['GRANTED', 'DENIED', 'UNKNOWN']).optional(),
+  })
+  .strict();
+
+export const gpsConsentSchema = z
+  .object({
+    accepted: z.literal(true, {
+      errorMap: () => ({ message: 'Consent to live GPS tracking is required.' }),
+    }),
+  })
+  .strict();
+
+export const restrictionAppealSchema = z
+  .object({
+    note: z.string().trim().min(3, 'Add a brief message for the Marshal.').max(240),
+  })
+  .strict();
+
+export const marshalReleasePlayerSchema = z
+  .object({
+    note: z.string().trim().max(240).optional().default(''),
+  })
+  .strict();
+
+export const adminGeoZoneSchema = z
+  .object({
+    name: z.string().trim().min(2).max(80),
+    shortCode: z.string().trim().min(1).max(10).optional().default('ZONE'),
+    type: z.enum(['RED_ZONE', 'PLAY_BOUNDARY', 'SAFE_ZONE']),
+    polygon: z.array(geoPointSchema).min(3).max(100),
+    linkedSectorId: z.string().trim().max(80).nullable().optional().default(null),
+    active: z.boolean().optional().default(true),
+    enforcementOverride: z
+      .enum([
+        'DEFAULT',
+        'WARN_ONLY',
+        'LOCK_UNTIL_RELEASE',
+        'ELIMINATE_AND_BRIDGE',
+        'ELIMINATE_IMMEDIATELY',
+        'NON_TAG_ONLY',
+      ])
+      .optional()
+      .default('DEFAULT'),
+  })
+  .strict();
+
+export const adminGeoZonePatchSchema = adminGeoZoneSchema.partial().strict();
+
+export const adminGpsSettingsSchema = z
+  .object({
+    gpsEnabled: z.boolean().optional(),
+    trackingPreset: z.enum(['SPARK_SAVER_60S', 'BALANCED_20S', 'FINALE_8S']).optional(),
+    campusCenter: z
+      .object({
+        lat: z.number().finite().min(-90).max(90),
+        lng: z.number().finite().min(-180).max(180),
+        defaultZoom: z.number().int().min(12).max(20).default(17),
+        isCalibrated: z.boolean().default(true),
+      })
+      .strict()
+      .optional(),
+    maxAllowedAccuracyMeters: z.number().min(5).max(150).optional(),
+    redZoneEdgeBufferMeters: z.number().min(0).max(50).optional(),
+    redZoneConsecutiveHitsRequired: z.number().int().min(1).max(5).optional(),
+    redZoneGraceSeconds: z.number().int().min(0).max(60).optional(),
+    redZoneEnforcementMode: z.enum(['LOCK_UNTIL_RELEASE', 'ELIMINATE_AND_BRIDGE']).optional(),
+    restrictionReleaseMode: z.enum(['MARSHAL_OR_ADMIN_APPROVAL', 'AUTO_ON_SAFE_RETURN']).optional(),
+    safeZonePolicy: z.enum(['ELIMINATE_IMMEDIATELY', 'LOCK_UNTIL_RELEASE', 'NON_TAG_ONLY']).optional(),
+    safeZoneMaxAccuracyMeters: z.number().min(5).max(100).optional(),
+    safeZoneEdgeBufferMeters: z.number().min(0).max(15).optional(),
+    safeZoneLiveHitsRequired: z.number().int().min(1).max(3).optional(),
+    safeZoneRevealHitsRequired: z.number().int().min(1).max(3).optional(),
+    dualFinalistViolationMode: z.enum(['ADMIN_REVIEW', 'TIEBREAKER']).optional(),
+    hunterVisibilityMode: z
+      .enum(['WAVE_ONLY_LIVE', 'ALWAYS_LIVE_TARGET', 'SECTOR_PING_ONLY'])
+      .optional(),
+    targetFuzzMeters: z.number().int().min(0).max(60).optional(),
+    waveRadarRefreshSeconds: z.number().int().min(5).max(60).optional(),
+    waveDurationSeconds: z.number().int().min(30).max(900).optional(),
+    waveIntervalMinutes: z.number().int().min(0).max(120).optional(),
+    waveEndLastPinGraceSeconds: z.number().int().min(0).max(10).optional(),
+    waveAlsoShowsAnonymousCrowd: z.boolean().optional(),
+    autoRevealAfterWave: z.boolean().optional(),
+    revealDurationSeconds: z.number().int().min(5).max(20).optional(),
+    revealIdentityMode: z.enum(['ANONYMOUS_BLIPS', 'TARGET_HIGHLIGHTED', 'NAMED_BLIPS']).optional(),
+    maxSnapshotAgeSeconds: z.number().int().min(30).max(600).optional(),
+    marshalCanViewAllGps: z.boolean().optional(),
+    teleportSpeedThresholdMps: z.number().min(5).max(40).optional(),
+  })
+  .strict();
+
+export const adminTriggerRevealSchema = z
+  .object({
+    durationSeconds: z.number().int().min(5).max(20).optional(),
+  })
+  .strict();
+
+export const adminRestrictPlayerSchema = z
+  .object({
+    action: z.enum(['RESTRICT', 'RELEASE', 'ELIMINATE_AND_BRIDGE']),
+    zoneName: z.string().trim().max(80).optional().default('Manual Admin Restriction'),
+    reason: z.string().trim().max(240).optional().default(''),
+  })
+  .strict();
+
+export const safeZoneExemptSchema = z
+  .object({
+    durationMinutes: z.union([z.literal(5), z.literal(10), z.literal(15)]),
+    reason: z.enum(['WASHROOM', 'MEDICAL', 'MARSHAL_DESK', 'CLASS_EXIT', 'OTHER']),
+    note: z.string().trim().max(200).optional().default(''),
+  })
+  .strict();
+
+export const adminSafeZoneEliminateSchema = z
+  .object({
+    zoneId: z.string().trim().min(1).max(100),
+    reason: z.string().trim().max(240).optional().default(''),
+  })
+  .strict();
+
+export const adminRestorePlayerSchema = z
+  .object({
+    note: z.string().trim().max(240).optional().default(''),
+    resolveDisputeId: z.string().trim().max(120).optional(),
+  })
+  .strict();
+
+export const adminDemoSimulateExtendedSchema = z
+  .object({
+    type: z
+      .enum([
+        'AUTO',
+        'TAG',
+        'WAVE_START',
+        'WAVE_CLOSE',
+        'SHRINK_SECTOR',
+        'BADGE_REPORT',
+        'MOVE_PLAYERS',
+        'REVEAL_SWEEP',
+        'MANHUNT_WAVE_30S',
+        'END_WAVE_DARK',
+        'SAFE_ZONE_ELIMINATE',
+      ])
+      .optional()
+      .default('AUTO'),
+    preRollSeconds: z.number().int().min(0).max(10).optional().default(3),
+  })
+  .strict();
+
+// ==============================================================================
+// DOSSIER STORY CARD & AUTOMATED MICRO-AWARDS SCHEMAS
+// ==============================================================================
+
+export const awardIdSchema = z.enum([
+  'CHAMPION',
+  'TOP_HUNTER',
+  'CLOSEST_CALL',
+  'THE_GHOST',
+  'MARATHONER',
+  'APEX_STRIKE',
+]);
+
+export const adminAwardsOverrideSchema = z
+  .object({
+    awardId: awardIdSchema,
+    winnerPlayerId: z.string().trim().max(100).nullable(),
+    excludePlayerId: z.string().trim().max(100).optional(),
+    reason: z.string().trim().min(2).max(240),
+  })
+  .strict();
+
+export const adminAwardsSettingsSchema = z
+  .object({
+    awardsPubliclyVisible: z.boolean().optional(),
+    storyHandleText: z.string().trim().max(60).optional(),
+    storyEventLabel: z.string().trim().min(2).max(80).optional(),
+    displayAwardsCarouselActive: z.boolean().optional(),
+    ghostMinDistanceMeters: z.number().min(5).max(150).optional(),
+  })
+  .strict();
+
+// ==============================================================================
+// 60-SECOND CINEMATIC TIME-LAPSE REPLAY SCHEMAS
+// ==============================================================================
+
+export const adminReplaySettingsSchema = z
+  .object({
+    replayPublished: z.boolean().optional(),
+    replayPrivacyMode: z.enum(['FULL_NAMES', 'CALLSIGN_ONLY', 'ANONYMOUS']).optional(),
+    displayReplayActive: z.boolean().optional(),
+  })
+  .strict();
+
+export const adminGpsPurgeSchema = z
+  .object({
+    purgeLiveLocations: z.boolean().optional().default(true),
+    purgeCompiledReplay: z.boolean().optional().default(false),
+  })
+  .strict();
+
+// ==============================================================================
+// MC / CASTER CONSOLE (`/admin/cast`) SCHEMAS
+// ==============================================================================
+
+export const casterAuthSchema = z
+  .object({
+    pin: z.string().trim().min(4).max(24),
+  })
+  .strict();
+
+export const casterCueActionSchema = z
+  .object({
+    cueId: z.string().trim().min(1).max(120),
+    action: z.enum(['SPOKEN', 'DISMISSED', 'PUSH_BANNER']),
+  })
+  .strict();
+
+export const casterAnnounceSchema = z
+  .object({
+    text: z.string().trim().min(3).max(110),
+    level: z.enum(['INFO', 'WARNING', 'CRITICAL']).default('INFO'),
+  })
+  .strict();
+
+export const casterWaveControlSchema = z
+  .object({
+    action: z.enum(['LAUNCH_WAVE', 'END_WAVE']),
+    durationSeconds: z.number().int().min(30).max(900).optional().default(180),
+    requiresCheckpointScan: z.boolean().optional().default(false),
+  })
+  .strict();
+
+export const adminCasterSettingsSchema = z
+  .object({
+    allowDarkPhaseProximityCues: z.boolean().optional(),
+    minPlayersInSectorForCallout: z.number().int().min(2).max(6).optional(),
+    castAllowNamedStreaks: z.boolean().optional(),
+    castCueCooldownSeconds: z.number().int().min(30).max(180).optional(),
+    castRefreshIntervalSec: z.number().int().min(8).max(30).optional(),
+    casterCanTriggerDisplayBanners: z.boolean().optional(),
+    casterCanTriggerWaves: z.boolean().optional(),
+    casterHinglishFlavor: z.boolean().optional(),
   })
   .strict();

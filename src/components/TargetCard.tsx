@@ -116,7 +116,7 @@ export function TargetCard({
                   NO SECTOR PING
                 </span>
                 <span className="font-mono text-[10px] uppercase tracking-wider text-muted">
-                  ARM&apos;S REACH • NO CONTACT
+                  SCAN FROM BEHIND • NO CONTACT
                 </span>
               </div>
             )}
@@ -132,7 +132,7 @@ export function TargetCard({
                 className="inline-flex min-h-[36px] items-center gap-1.5 border border-hairline bg-obsidian px-3 py-1.5 font-mono text-[10px] uppercase tracking-[0.14em] text-titanium transition hover:border-amber-signal/60 hover:text-amber-bright disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <ShieldAlert className="h-3 w-3" />
-                {reportDisabledReason || 'Report Hidden Badge'}
+                {reportDisabledReason || 'Report Hidden Back QR'}
               </button>
             </div>
           )}

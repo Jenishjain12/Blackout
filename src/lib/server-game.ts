@@ -210,6 +210,9 @@ export function composePlayerPrivateDoc(input: {
             revealEliminator || player.status === 'DISQUALIFIED',
           eliminationSectorName,
           eliminationWaveNumber: player.eliminationWaveNumber,
+          eliminationReason: player.eliminationMethod,
+          eliminationZoneName: player.eliminationZoneName ?? null,
+          eliminationAccuracyMeters: player.eliminationAccuracyMeters ?? null,
           finalRank: null,
           lineage: showLineage
             ? {
@@ -273,6 +276,19 @@ export function composePlayerPrivateDoc(input: {
     activeWarning,
     canReportTarget,
     complianceReportCooldownUntilMs: cooldownUntil,
+    isRestricted: Boolean(player.isRestricted),
+    restriction: player.restriction ?? null,
+    restrictionCount: player.restrictionCount ?? 0,
+    safeZoneExemptUntilMs:
+      player.safeZoneExemptUntilMs && player.safeZoneExemptUntilMs > nowMs
+        ? player.safeZoneExemptUntilMs
+        : null,
+    safeZoneExemptReason:
+      player.safeZoneExemptUntilMs && player.safeZoneExemptUntilMs > nowMs
+        ? player.safeZoneExemptReason ?? null
+        : null,
+    gpsConsentAccepted: Boolean(player.gpsConsentAcceptedAtMs),
+    hunterViewTargetHold: target ? Boolean(target.isRestricted) : false,
     updatedAtMs: nowMs,
   };
 }

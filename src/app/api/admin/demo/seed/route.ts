@@ -19,7 +19,9 @@ import {
   recomputeAndUpdatePublicState,
   writeAuditLog,
 } from '@/lib/server-game';
-import type { PlayerAdminDoc } from '@/types/game';
+import { computeBbox } from '@/lib/geofence';
+import { getOrInitGpsSettings } from '@/lib/gps-service';
+import type { GeoZoneDoc, PlayerAdminDoc, PlayerLocationDoc } from '@/types/game';
 
 /**
  * Committee Demo Simulator: Seeds 16 realistic SKIT student personas flagged `isDemo: true`,
@@ -123,14 +125,95 @@ export async function POST(req: Request) {
     const loop = buildClosedLoop(createdPlayers.map((p) => p.playerId));
     const loopMap = new Map(loop.map((a) => [a.playerId, a]));
 
+    const gpsSettings = await getOrInitGpsSettings();
+    const center = gpsSettings.campusCenter;
+
+    // Sample demo RED_ZONE east of campusCenter (flagged isDemo: true)
+    const demoZoneRef = db.collection('geo_zones').doc('demo-red-zone');
+    const demoPolygon = [
+      { lat: center.lat + 0.00025, lng: center.lng + 0.00035 },
+      { lat: center.lat + 0.00075, lng: center.lng + 0.00035 },
+      { lat: center.lat + 0.00075, lng: center.lng + 0.00085 },
+      { lat: center.lat + 0.00025, lng: center.lng + 0.00085 },
+    ];
+    const demoRedZone: GeoZoneDoc = {
+      id: 'demo-red-zone',
+      name: '[DEMO] Restricted Exam Block',
+      shortCode: 'EXAM',
+      type: 'RED_ZONE',
+      polygon: demoPolygon,
+      bbox: computeBbox(demoPolygon),
+      linkedSectorId: null,
+      active: true,
+      enforcementOverride: 'DEFAULT',
+      isDemo: true,
+      updatedAtMs: nowMs,
+      updatedBy: auth.user.email || 'Demo',
+    };
+
     const batch = db.batch();
-    for (const p of createdPlayers) {
+    batch.set(demoZoneRef, demoRedZone);
+
+    for (let i = 0; i < createdPlayers.length; i++) {
+      const p = createdPlayers[i];
       const assign = loopMap.get(p.playerId)!;
+      // Seed realistic telemetry so "Compute & Publish Awards" populates all 6 slides immediately
       batch.set(db.collection('players_admin').doc(p.playerId), {
         ...p,
         targetId: assign.targetId,
         hunterId: assign.hunterId,
+        tagsCount: i === 2 ? 4 : i === 3 ? 2 : i === 4 ? 1 : 0,
+        lastTagAtMs: i <= 4 ? nowMs - (5 - i) * 60_000 : null,
+        totalDistanceMeters: 800 + i * 280,
+        wavesSurvivedCount: Math.min(6, 2 + (i % 5)),
+        maxGhostWaveStreak: i === 5 ? 5 : i === 6 ? 4 : i % 3,
+        ghostWaveStreak: i === 5 ? 5 : i % 2,
+        ghostTotalWaves: i === 5 ? 5 : 2 + (i % 3),
+        closestHunterApproach:
+          i === 7 || i === 8
+            ? {
+                meters: i === 7 ? 3.8 : 6.4,
+                waveNumber: 2,
+                hunterId: assign.hunterId!,
+                sectorName: 'Canteen Outskirts',
+                atMs: nowMs - 120_000,
+              }
+            : null,
+        fastestWaveTagSeconds: i === 9 ? 11.4 : i === 2 ? 18.2 : null,
+        fastestWaveTagNumber: i === 9 || i === 2 ? 2 : null,
       });
+
+      // Place 2 demo players (idx 0, 1) intentionally inside the demo Red Zone
+      const angle = (i / createdPlayers.length) * Math.PI * 2;
+      const insideRed = i === 0 || i === 1;
+      const lat = insideRed
+        ? center.lat + 0.00045 + i * 0.0001
+        : center.lat + Math.sin(angle) * 0.0007;
+      const lng = insideRed
+        ? center.lng + 0.00055 + i * 0.00008
+        : center.lng + Math.cos(angle) * 0.0009;
+
+      const locDoc: PlayerLocationDoc = {
+        playerId: p.playerId,
+        lat,
+        lng,
+        accuracyMeters: 8,
+        headingDeg: 0,
+        speedMps: 0.8,
+        clientTimestampMs: nowMs,
+        serverUpdatedAtMs: nowMs,
+        insideZoneIds: insideRed ? ['demo-red-zone'] : [],
+        insideSafeZoneIds: [],
+        consecutiveRedZoneHits: insideRed ? 1 : 0,
+        firstEnteredRedZoneAtMs: insideRed ? nowMs : null,
+        consecutiveSafeHits: insideRed ? 0 : 2,
+        lastAccuracyAccepted: true,
+        lastDistanceJumpMeters: 0,
+        lastSpeedMps: 0,
+        gpsStatus: 'OK',
+        isDemo: true,
+      };
+      batch.set(db.collection('player_locations').doc(p.playerId), locDoc);
     }
     await batch.commit();
 
