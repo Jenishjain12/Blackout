@@ -1,0 +1,597 @@
+'use client';
+
+import { useCallback, useEffect, useState } from 'react';
+import Link from 'next/link';
+import {
+  AlertTriangle,
+  Camera,
+  CheckCircle2,
+  Flag,
+  KeyRound,
+  Loader2,
+  LogOut,
+  RefreshCw,
+  Search,
+  UserCheck,
+  UserMinus,
+  X,
+} from 'lucide-react';
+import { QrScannerView } from '@/components/QrScannerModal';
+import { apiFetch, type ApiFetchError } from '@/lib/api-client';
+import { cn, formatTimeIST } from '@/lib/cn';
+import type { DisputeDoc, PlayerStatus } from '@/types/game';
+
+interface MarshalPlayerRow {
+  playerId: string;
+  badgeNumber: number;
+  displayName: string;
+  branch: string;
+  year: string;
+  rollOrRegNo: string;
+  joinCode: string;
+  status: PlayerStatus;
+  claimed: boolean;
+  rulesAccepted: boolean;
+  tagsCount: number;
+  isPingExposed: boolean;
+  lastSectorName: string | null;
+  lastCheckInWaveNumber: number;
+}
+
+export default function MarshalPage() {
+  const [authChecked, setAuthChecked] = useState(false);
+  const [authenticated, setAuthenticated] = useState(false);
+  const [marshalId, setMarshalId] = useState<string | null>(null);
+  const [pin, setPin] = useState('');
+  const [loginBusy, setLoginBusy] = useState(false);
+  const [loginError, setLoginError] = useState<string | null>(null);
+
+  const [tab, setTab] = useState<'LOOKUP' | 'MANUAL_TAG' | 'DISPUTES'>('LOOKUP');
+  const [query, setQuery] = useState('');
+  const [players, setPlayers] = useState<MarshalPlayerRow[]>([]);
+  const [disputes, setDisputes] = useState<DisputeDoc[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [scannerOpen, setScannerOpen] = useState(false);
+  const [toast, setToast] = useState<{ text: string; kind: 'ok' | 'err' } | null>(null);
+
+  // Manual Tag form
+  const [hunterPlayerId, setHunterPlayerId] = useState('');
+  const [targetCode, setTargetCode] = useState('');
+  const [manualNote, setManualNote] = useState('');
+  const [manualBusy, setManualBusy] = useState(false);
+
+  const showToast = (text: string, kind: 'ok' | 'err' = 'ok') => {
+    setToast({ text, kind });
+    setTimeout(() => setToast(null), 4000);
+  };
+
+  useEffect(() => {
+    fetch('/api/marshal/auth')
+      .then((r) => r.json())
+      .then((d: { authenticated?: boolean; marshalId?: string }) => {
+        if (d.authenticated) {
+          setAuthenticated(true);
+          setMarshalId(d.marshalId ?? 'MARSHAL');
+        }
+      })
+      .finally(() => setAuthChecked(true));
+  }, []);
+
+  const fetchLookup = useCallback(async (search: string) => {
+    setLoading(true);
+    try {
+      const res = await apiFetch<{ ok: true; players: MarshalPlayerRow[] }>(
+        `/api/marshal/lookup?code=${encodeURIComponent(search)}`
+      );
+      setPlayers(res.players);
+    } catch (err) {
+      const e = err as ApiFetchError;
+      showToast(e.message || 'Lookup failed.', 'err');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  const fetchDisputes = useCallback(async () => {
+    try {
+      const res = await apiFetch<{ ok: true; disputes: DisputeDoc[] }>(
+        '/api/marshal/disputes'
+      );
+      setDisputes(res.disputes);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!authenticated) return;
+    void fetchLookup('');
+    void fetchDisputes();
+  }, [authenticated, fetchLookup, fetchDisputes]);
+
+  const handleLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoginBusy(true);
+    setLoginError(null);
+    try {
+      const res = await apiFetch<{ ok: true; marshalId: string }>('/api/marshal/auth', {
+        method: 'POST',
+        body: JSON.stringify({ pin }),
+      });
+      setAuthenticated(true);
+      setMarshalId(res.marshalId);
+      setPin('');
+    } catch (err) {
+      const e = err as ApiFetchError;
+      setLoginError(e.message || 'Invalid PIN.');
+    } finally {
+      setLoginBusy(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    await fetch('/api/marshal/auth', { method: 'DELETE' });
+    setAuthenticated(false);
+    setMarshalId(null);
+  };
+
+  const toggleCheckIn = async (p: MarshalPlayerRow) => {
+    try {
+      const next = p.status !== 'CHECKED_IN';
+      await apiFetch('/api/marshal/checkin', {
+        method: 'POST',
+        body: JSON.stringify({ playerId: p.playerId, checkedIn: next }),
+      });
+      showToast(`${p.displayName} marked ${next ? 'CHECKED IN' : 'REGISTERED'}.`);
+      void fetchLookup(query);
+    } catch (err) {
+      const e = err as ApiFetchError;
+      showToast(e.message || 'Check-in update failed.', 'err');
+    }
+  };
+
+  const resetDevice = async (p: MarshalPlayerRow) => {
+    try {
+      const res = await apiFetch<{ ok: true; message: string }>(
+        '/api/marshal/reset-device',
+        {
+          method: 'POST',
+          body: JSON.stringify({ playerId: p.playerId }),
+        }
+      );
+      showToast(res.message);
+      void fetchLookup(query);
+    } catch (err) {
+      const e = err as ApiFetchError;
+      showToast(e.message || 'Reset failed.', 'err');
+    }
+  };
+
+  const handleManualTag = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!hunterPlayerId || !targetCode.trim()) return;
+    setManualBusy(true);
+    try {
+      const res = await apiFetch<{
+        ok: true;
+        eliminatedTargetName: string;
+        newTargetName: string | null;
+      }>('/api/marshal/manual-tag', {
+        method: 'POST',
+        body: JSON.stringify({
+          hunterPlayerId,
+          targetVerificationCode: targetCode.trim(),
+          note: manualNote.trim() || undefined,
+        }),
+      });
+      showToast(`Manual tag logged: ${res.eliminatedTargetName} eliminated.`);
+      setTargetCode('');
+      setManualNote('');
+      void fetchLookup(query);
+    } catch (err) {
+      const e = err as ApiFetchError;
+      showToast(e.message || 'Manual tag failed.', 'err');
+    } finally {
+      setManualBusy(false);
+    }
+  };
+
+  if (!authChecked) {
+    return (
+      <main className="flex min-h-screen items-center justify-center bg-obsidian text-titanium">
+        <Loader2 className="h-6 w-6 animate-spin" />
+      </main>
+    );
+  }
+
+  if (!authenticated) {
+    return (
+      <main className="bg-tactical-grid flex min-h-screen flex-col items-center justify-center bg-obsidian px-4">
+        <div className="w-full max-w-sm border border-hairline bg-graphite p-6">
+          <div className="flex items-center gap-2 text-amber-bright">
+            <KeyRound className="h-4 w-4" />
+            <span className="font-mono text-xs font-semibold uppercase tracking-[0.2em]">
+              Volunteer Marshal Console
+            </span>
+          </div>
+          <p className="mt-2 text-xs text-muted">
+            Enter your event-shift Marshal PIN to check in badges, reset phones, or log offline tags.
+          </p>
+
+          {loginError && (
+            <div className="mt-4 border border-crimson/60 bg-crimson/10 p-3 text-xs text-crimson-bright">
+              {loginError}
+            </div>
+          )}
+
+          <form onSubmit={handleLogin} className="mt-5 flex flex-col gap-3">
+            <input
+              type="password"
+              inputMode="numeric"
+              value={pin}
+              onChange={(e) => setPin(e.target.value)}
+              placeholder="Marshal PIN"
+              autoFocus
+              className="touch-target border border-hairline-active bg-obsidian px-4 py-3 text-center font-mono text-2xl tracking-[0.35em] text-ink outline-none focus:border-amber-signal"
+            />
+            <button
+              type="submit"
+              disabled={loginBusy || pin.trim().length < 4}
+              className="touch-target bg-amber-signal py-3 font-mono text-xs font-semibold uppercase tracking-[0.2em] text-obsidian hover:bg-amber-bright disabled:opacity-40"
+            >
+              {loginBusy ? 'Verifying...' : 'Unlock Console'}
+            </button>
+          </form>
+
+          <Link
+            href="/"
+            className="mt-4 block text-center font-mono text-[10px] uppercase tracking-wider text-muted hover:text-ink"
+          >
+            ← Back to Entry Gate
+          </Link>
+        </div>
+      </main>
+    );
+  }
+
+  const aliveOptions = players.filter((p) => p.status === 'ALIVE');
+
+  return (
+    <main className="min-h-screen bg-obsidian pb-12 text-ink">
+      {/* Header */}
+      <header className="sticky top-0 z-30 flex items-center justify-between border-b border-hairline bg-graphite px-4 py-3">
+        <div>
+          <p className="font-mono text-xs font-semibold uppercase tracking-[0.18em] text-ink">
+            Marshal Field Console
+          </p>
+          <p className="font-mono text-[10px] uppercase tracking-wider text-amber-bright">
+            SIGNED IN: {marshalId}
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={handleLogout}
+          className="touch-target flex items-center gap-1.5 border border-hairline bg-carbon px-3 font-mono text-[10px] uppercase tracking-wider text-titanium hover:text-ink"
+        >
+          <LogOut className="h-3.5 w-3.5" />
+          Lock
+        </button>
+      </header>
+
+      {/* 3 Big Thumb-Friendly Tabs */}
+      <nav className="grid grid-cols-3 border-b border-hairline bg-obsidian">
+        <button
+          type="button"
+          onClick={() => setTab('LOOKUP')}
+          className={cn(
+            'touch-target border-b-2 py-3 font-mono text-[10px] font-semibold uppercase tracking-[0.12em]',
+            tab === 'LOOKUP'
+              ? 'border-amber-signal bg-graphite text-ink'
+              : 'border-transparent text-muted'
+          )}
+        >
+          Lookup & Desk
+        </button>
+        <button
+          type="button"
+          onClick={() => setTab('MANUAL_TAG')}
+          className={cn(
+            'touch-target border-b-2 py-3 font-mono text-[10px] font-semibold uppercase tracking-[0.12em]',
+            tab === 'MANUAL_TAG'
+              ? 'border-crimson bg-graphite text-ink'
+              : 'border-transparent text-muted'
+          )}
+        >
+          Manual Tag
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setTab('DISPUTES');
+            void fetchDisputes();
+          }}
+          className={cn(
+            'touch-target border-b-2 py-3 font-mono text-[10px] font-semibold uppercase tracking-[0.12em]',
+            tab === 'DISPUTES'
+              ? 'border-amber-signal bg-graphite text-ink'
+              : 'border-transparent text-muted'
+          )}
+        >
+          Disputes ({disputes.filter((d) => d.status === 'OPEN').length})
+        </button>
+      </nav>
+
+      {/* Toast */}
+      {toast && (
+        <div
+          className={cn(
+            'mx-auto mt-3 max-w-lg border px-4 py-2.5 text-xs',
+            toast.kind === 'ok'
+              ? 'border-emerald-signal bg-emerald-signal/10 text-emerald-bright'
+              : 'border-crimson bg-crimson/10 text-crimson-bright'
+          )}
+        >
+          {toast.kind === 'ok' ? (
+            <CheckCircle2 className="mr-1.5 inline h-3.5 w-3.5" />
+          ) : (
+            <AlertTriangle className="mr-1.5 inline h-3.5 w-3.5" />
+          )}
+          {toast.text}
+        </div>
+      )}
+
+      <div className="mx-auto max-w-lg px-4 pt-4">
+        {/* TAB 1: LOOKUP & CHECK-IN */}
+        {tab === 'LOOKUP' && (
+          <div className="flex flex-col gap-3">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void fetchLookup(query);
+              }}
+              className="flex gap-2"
+            >
+              <div className="relative flex-1">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
+                <input
+                  type="text"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder="Name, badge #, or 6-char code"
+                  className="touch-target w-full border border-hairline-active bg-graphite pl-9 pr-3 text-xs text-ink outline-none focus:border-ink"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => setScannerOpen(true)}
+                aria-label="Scan player badge QR"
+                className="touch-target flex items-center justify-center border border-hairline-active bg-carbon px-3 text-ink"
+              >
+                <Camera className="h-4 w-4" />
+              </button>
+              <button
+                type="submit"
+                className="touch-target bg-ink px-4 font-mono text-xs font-semibold uppercase text-obsidian"
+              >
+                Go
+              </button>
+            </form>
+
+            <p className="font-mono text-[10px] uppercase tracking-wider text-muted">
+              Secret cycle pairs are hidden from volunteers for anti-leak integrity.
+            </p>
+
+            {loading ? (
+              <div className="py-10 text-center text-muted">
+                <Loader2 className="mx-auto h-5 w-5 animate-spin" />
+              </div>
+            ) : (
+              <div className="flex flex-col gap-2.5">
+                {players.map((p) => (
+                  <div key={p.playerId} className="border border-hairline bg-graphite p-4">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <span className="tabular font-mono text-[10px] text-muted">
+                            #{String(p.badgeNumber).padStart(3, '0')}
+                          </span>
+                          <h3 className="text-sm font-bold text-ink">{p.displayName}</h3>
+                        </div>
+                        <p className="mt-0.5 font-mono text-[10px] uppercase text-titanium">
+                          {p.branch} • {p.year} YR • CODE: {p.joinCode}
+                        </p>
+                      </div>
+                      <span
+                        className={cn(
+                          'border px-2 py-0.5 font-mono text-[9px] uppercase tracking-wider',
+                          p.status === 'ALIVE'
+                            ? 'border-emerald-signal/50 text-emerald-bright'
+                            : p.status === 'CHECKED_IN'
+                              ? 'border-amber-signal/50 text-amber-bright'
+                              : p.status === 'ELIMINATED' || p.status === 'DISQUALIFIED'
+                                ? 'border-crimson/50 text-crimson-bright'
+                                : 'border-hairline text-muted'
+                        )}
+                      >
+                        {p.status}
+                      </span>
+                    </div>
+
+                    <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-hairline pt-3">
+                      {(p.status === 'REGISTERED' || p.status === 'CHECKED_IN') && (
+                        <button
+                          type="button"
+                          onClick={() => void toggleCheckIn(p)}
+                          className="touch-target flex flex-1 items-center justify-center gap-1.5 border border-emerald-signal/50 bg-emerald-signal/10 px-3 py-2 font-mono text-[10px] font-semibold uppercase tracking-wider text-emerald-bright"
+                        >
+                          <UserCheck className="h-3.5 w-3.5" />
+                          {p.status === 'CHECKED_IN' ? 'Undo Check-In' : 'Mark Checked In'}
+                        </button>
+                      )}
+
+                      {p.claimed && (
+                        <button
+                          type="button"
+                          onClick={() => void resetDevice(p)}
+                          className="touch-target flex flex-1 items-center justify-center gap-1.5 border border-hairline-active bg-carbon px-3 py-2 font-mono text-[10px] font-semibold uppercase tracking-wider text-titanium hover:text-ink"
+                        >
+                          <RefreshCw className="h-3.5 w-3.5" />
+                          Reset Device
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+                {players.length === 0 && (
+                  <p className="py-10 text-center text-xs text-muted">
+                    No matching players found.
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* TAB 2: OFFLINE / DEAD-PHONE MANUAL TAG */}
+        {tab === 'MANUAL_TAG' && (
+          <form
+            onSubmit={handleManualTag}
+            className="flex flex-col gap-4 border border-hairline bg-graphite p-5"
+          >
+            <div>
+              <h2 className="font-mono text-xs font-semibold uppercase tracking-[0.18em] text-crimson-bright">
+                Offline / Dead-Phone Manual Tag
+              </h2>
+              <p className="mt-1 text-xs text-muted">
+                Inspect the target&apos;s physical badge flap, select the hunter, and enter the target&apos;s 4-digit backup code. Logged under Marshal {marshalId}.
+              </p>
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <label className="font-mono text-[10px] uppercase tracking-wider text-muted">
+                Hunter (Alive)
+              </label>
+              <select
+                required
+                value={hunterPlayerId}
+                onChange={(e) => setHunterPlayerId(e.target.value)}
+                className="touch-target border border-hairline-active bg-obsidian px-3 text-xs text-ink"
+              >
+                <option value="">Select Hunter...</option>
+                {aliveOptions.map((p) => (
+                  <option key={p.playerId} value={p.playerId}>
+                    #{String(p.badgeNumber).padStart(3, '0')} — {p.displayName} ({p.branch})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <label className="font-mono text-[10px] uppercase tracking-wider text-muted">
+                Target&apos;s 4-Digit Backup Code or Tag QR
+              </label>
+              <input
+                type="text"
+                required
+                value={targetCode}
+                onChange={(e) => setTargetCode(e.target.value)}
+                placeholder="e.g. 4829"
+                className="touch-target border border-hairline-active bg-obsidian px-3 font-mono text-lg tracking-[0.25em] text-ink outline-none focus:border-crimson"
+              />
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <label className="font-mono text-[10px] uppercase tracking-wider text-muted">
+                Incident Note (Optional)
+              </label>
+              <input
+                type="text"
+                value={manualNote}
+                onChange={(e) => setManualNote(e.target.value)}
+                placeholder="Hunter phone battery dead near OAT"
+                className="touch-target border border-hairline-active bg-obsidian px-3 text-xs text-ink outline-none"
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={manualBusy || !hunterPlayerId || !targetCode.trim()}
+              className="touch-target flex items-center justify-center gap-2 bg-crimson py-3 font-mono text-xs font-semibold uppercase tracking-[0.18em] text-ink hover:bg-crimson-bright disabled:opacity-40"
+            >
+              <UserMinus className="h-4 w-4" />
+              {manualBusy ? 'Recording...' : 'Verify & Execute Manual Tag'}
+            </button>
+          </form>
+        )}
+
+        {/* TAB 3: DISPUTES & INCIDENT LOG */}
+        {tab === 'DISPUTES' && (
+          <div className="flex flex-col gap-3">
+            {disputes.map((d) => (
+              <div key={d.disputeId} className="border border-hairline bg-graphite p-4">
+                <div className="flex items-center justify-between">
+                  <span className="inline-flex items-center gap-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-amber-bright">
+                    <Flag className="h-3 w-3" />
+                    {d.reason.replace('_', ' ')}
+                  </span>
+                  <span
+                    className={cn(
+                      'font-mono text-[10px] uppercase tracking-wider',
+                      d.status === 'OPEN'
+                        ? 'text-crimson-bright'
+                        : 'text-emerald-bright'
+                    )}
+                  >
+                    {d.status}
+                  </span>
+                </div>
+                <p className="mt-2 text-xs text-ink">{d.note}</p>
+                <div className="mt-2 flex items-center justify-between font-mono text-[10px] text-muted">
+                  <span>Reporter: {d.reporterName}</span>
+                  <span className="tabular">{formatTimeIST(d.createdAtMs)}</span>
+                </div>
+                <p className="mt-2 border-t border-hairline pt-2 font-mono text-[10px] uppercase text-titanium">
+                  Escalate to Coordinator Control Tower (/admin) to revert tag if valid.
+                </p>
+              </div>
+            ))}
+            {disputes.length === 0 && (
+              <p className="py-10 text-center text-xs text-muted">
+                No disputes filed yet.
+              </p>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Quick QR Lookup Scanner */}
+      {scannerOpen && (
+        <div className="fixed inset-0 z-50 flex flex-col bg-obsidian p-4">
+          <div className="mx-auto flex w-full max-w-md flex-1 flex-col gap-4">
+            <div className="flex items-center justify-between border-b border-hairline pb-3">
+              <span className="font-mono text-xs font-semibold uppercase tracking-[0.18em]">
+                Scan Badge QR
+              </span>
+              <button
+                type="button"
+                onClick={() => setScannerOpen(false)}
+                className="touch-target border border-hairline bg-graphite px-2.5 text-titanium"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <QrScannerView
+              active={scannerOpen}
+              onScan={(txt) => {
+                setScannerOpen(false);
+                setQuery(txt);
+                void fetchLookup(txt);
+              }}
+              helperText="Scan any player's Claim QR or Tag QR to look up status"
+            />
+          </div>
+        </div>
+      )}
+    </main>
+  );
+}

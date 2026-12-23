@@ -1,0 +1,781 @@
+// ==============================================================================
+// BLACKOUT // CORE GAME SYSTEMS ENGINE (Pure, Deterministic, Unit-Testable)
+// Zero Firestore imports — safe to run in unit tests and inside Transactions.
+// ==============================================================================
+
+import crypto from 'node:crypto';
+import type {
+  AttributionMode,
+  GamePhase,
+  LeaderboardEntry,
+  PlayerAdminDoc,
+} from '@/types/game';
+import {
+  BACKUP_CODE_LOCKOUT_MS,
+  BACKUP_CODE_MAX_ATTEMPTS,
+  BACKUP_CODE_WINDOW_MS,
+  TAG_ALLOWED_PHASES,
+} from '@/lib/constants';
+
+const JOIN_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // Excludes 0/O/1/I
+
+export function generateJoinCode(existingCodes?: ReadonlySet<string>): string {
+  for (let attempt = 0; attempt < 200; attempt++) {
+    let code = '';
+    for (let i = 0; i < 6; i++) {
+      code += JOIN_CODE_ALPHABET[crypto.randomInt(0, JOIN_CODE_ALPHABET.length)];
+    }
+    if (!existingCodes || !existingCodes.has(code)) {
+      return code;
+    }
+  }
+  throw new Error('Failed to generate unique join code after 200 attempts.');
+}
+
+export function generateQrToken(): string {
+  return crypto.randomBytes(16).toString('hex'); // 128-bit unguessable hex
+}
+
+export function generateBackupCode(existingCodes?: ReadonlySet<string>): string {
+  for (let attempt = 0; attempt < 500; attempt++) {
+    const code = String(crypto.randomInt(0, 10000)).padStart(4, '0');
+    if (!existingCodes || !existingCodes.has(code)) {
+      return code;
+    }
+  }
+  throw new Error('Failed to generate unique 4-digit backup code.');
+}
+
+export function generateRotatingWaveCode(): string {
+  let code = '';
+  for (let i = 0; i < 4; i++) {
+    code += JOIN_CODE_ALPHABET[crypto.randomInt(0, JOIN_CODE_ALPHABET.length)];
+  }
+  return code;
+}
+
+export function getBackupCodeSalt(): string {
+  return process.env.BACKUP_CODE_SALT || 'blackout-pravah-2027-default-salt-change-me';
+}
+
+export function hashBackupCode(code: string, salt = getBackupCodeSalt()): string {
+  return crypto
+    .createHash('sha256')
+    .update(`${salt}:${code.trim()}`)
+    .digest('hex');
+}
+
+export function timingSafeEqualStr(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) {
+    // Perform dummy comparison to keep timing flat
+    crypto.timingSafeEqual(bufA, bufA);
+    return false;
+  }
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+/**
+ * Cryptographically seeded Fisher-Yates shuffle.
+ */
+export function cryptoShuffle<T>(items: readonly T[]): T[] {
+  const arr = [...items];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = crypto.randomInt(0, i + 1);
+    const tmp = arr[i];
+    arr[i] = arr[j];
+    arr[j] = tmp;
+  }
+  return arr;
+}
+
+export interface LoopAssignment {
+  playerId: string;
+  targetId: string;
+  hunterId: string;
+}
+
+/**
+ * Generates a single closed directed Hamiltonian cycle over `playerIds` (N >= 2).
+ * Verifies in-degree === 1, out-degree === 1, zero self-loops, and cycle length === N.
+ */
+export function buildClosedLoop(
+  playerIds: readonly string[],
+  shuffleFn: <T>(arr: readonly T[]) => T[] = cryptoShuffle
+): LoopAssignment[] {
+  if (playerIds.length < 2) {
+    throw new Error('At least 2 players are required to build a closed target loop.');
+  }
+  const unique = new Set(playerIds);
+  if (unique.size !== playerIds.length) {
+    throw new Error('Duplicate player IDs supplied to buildClosedLoop.');
+  }
+
+  const ordered = shuffleFn(playerIds);
+  const n = ordered.length;
+  const assignments: LoopAssignment[] = ordered.map((id, idx) => ({
+    playerId: id,
+    targetId: ordered[(idx + 1) % n],
+    hunterId: ordered[(idx - 1 + n) % n],
+  }));
+
+  assertCycleInvariants(assignments);
+  return assignments;
+}
+
+/**
+ * Throws if `assignments` does not form one exact directed Hamiltonian cycle.
+ */
+export function assertCycleInvariants(assignments: readonly LoopAssignment[]): void {
+  const n = assignments.length;
+  if (n === 0) return;
+  if (n === 1) {
+    if (assignments[0].targetId || assignments[0].hunterId) {
+      throw new Error('Single-survivor state must have null targetId and hunterId.');
+    }
+    return;
+  }
+
+  const byId = new Map<string, LoopAssignment>();
+  const targetCounts = new Map<string, number>();
+  const hunterCounts = new Map<string, number>();
+
+  for (const node of assignments) {
+    if (node.playerId === node.targetId || node.playerId === node.hunterId) {
+      throw new Error(`Self-loop detected on player ${node.playerId}.`);
+    }
+    byId.set(node.playerId, node);
+    targetCounts.set(node.targetId, (targetCounts.get(node.targetId) ?? 0) + 1);
+    hunterCounts.set(node.hunterId, (hunterCounts.get(node.hunterId) ?? 0) + 1);
+  }
+
+  for (const node of assignments) {
+    if (targetCounts.get(node.playerId) !== 1) {
+      throw new Error(`Invariant violation: player ${node.playerId} in-degree != 1.`);
+    }
+    if (hunterCounts.get(node.playerId) !== 1) {
+      throw new Error(`Invariant violation: player ${node.playerId} out-degree != 1.`);
+    }
+    const targetNode = byId.get(node.targetId);
+    if (!targetNode || targetNode.hunterId !== node.playerId) {
+      throw new Error(`Broken doubly-linked edge ${node.playerId} -> ${node.targetId}.`);
+    }
+  }
+
+  // Walk entire cycle from node[0] and ensure all N nodes visited exactly once
+  const visited = new Set<string>();
+  let cursor = assignments[0].playerId;
+  for (let step = 0; step < n; step++) {
+    if (visited.has(cursor)) {
+      throw new Error(`Premature sub-cycle detected at step ${step} (length < ${n}).`);
+    }
+    visited.add(cursor);
+    const current = byId.get(cursor);
+    if (!current) {
+      throw new Error(`Dangling target reference: ${cursor}.`);
+    }
+    cursor = current.targetId;
+  }
+  if (cursor !== assignments[0].playerId || visited.size !== n) {
+    throw new Error('Cycle did not close back to starting node after N steps.');
+  }
+}
+
+export interface RateLimitStatus {
+  locked: boolean;
+  retryAfterSeconds: number;
+}
+
+export function checkCodeLockout(
+  player: Pick<PlayerAdminDoc, 'codeLockoutUntilMs'>,
+  nowMs: number
+): RateLimitStatus {
+  if (player.codeLockoutUntilMs && player.codeLockoutUntilMs > nowMs) {
+    return {
+      locked: true,
+      retryAfterSeconds: Math.max(1, Math.ceil((player.codeLockoutUntilMs - nowMs) / 1000)),
+    };
+  }
+  return { locked: false, retryAfterSeconds: 0 };
+}
+
+export interface FailedAttemptUpdate {
+  failedCodeAttempts: number;
+  failedCodeWindowStartMs: number;
+  codeLockoutUntilMs: number | null;
+  lockedNow: boolean;
+  retryAfterSeconds: number;
+  remainingAttempts: number;
+}
+
+export function recordFailedCodeAttempt(
+  player: Pick<
+    PlayerAdminDoc,
+    'failedCodeAttempts' | 'failedCodeWindowStartMs' | 'codeLockoutUntilMs'
+  >,
+  nowMs: number
+): FailedAttemptUpdate {
+  const withinWindow =
+    player.failedCodeWindowStartMs > 0 &&
+    nowMs - player.failedCodeWindowStartMs <= BACKUP_CODE_WINDOW_MS;
+
+  const attempts = withinWindow ? player.failedCodeAttempts + 1 : 1;
+  const windowStart = withinWindow ? player.failedCodeWindowStartMs : nowMs;
+
+  if (attempts >= BACKUP_CODE_MAX_ATTEMPTS) {
+    return {
+      failedCodeAttempts: 0,
+      failedCodeWindowStartMs: 0,
+      codeLockoutUntilMs: nowMs + BACKUP_CODE_LOCKOUT_MS,
+      lockedNow: true,
+      retryAfterSeconds: Math.ceil(BACKUP_CODE_LOCKOUT_MS / 1000),
+      remainingAttempts: 0,
+    };
+  }
+
+  return {
+    failedCodeAttempts: attempts,
+    failedCodeWindowStartMs: windowStart,
+    codeLockoutUntilMs: null,
+    lockedNow: false,
+    retryAfterSeconds: 0,
+    remainingAttempts: BACKUP_CODE_MAX_ATTEMPTS - attempts,
+  };
+}
+
+export interface TagPlanInput {
+  phase: GamePhase;
+  aliveCount: number;
+  hunter: Pick<
+    PlayerAdminDoc,
+    | 'playerId'
+    | 'status'
+    | 'targetId'
+    | 'tagsCount'
+    | 'failedCodeAttempts'
+    | 'failedCodeWindowStartMs'
+    | 'codeLockoutUntilMs'
+  >;
+  target: Pick<
+    PlayerAdminDoc,
+    'playerId' | 'status' | 'targetId' | 'hunterId' | 'qrToken' | 'backupCodeHash'
+  >;
+  method: 'QR' | 'CODE' | 'MARSHAL_MANUAL';
+  tokenOrCode: string;
+  nowMs: number;
+  salt?: string;
+}
+
+export type TagPlanResult =
+  | {
+      ok: true;
+      newAliveCount: number;
+      newPhase: GamePhase;
+      hunterNewTargetId: string | null;
+      inheritedTargetNewHunterId: string | null;
+      hunterNewTagsCount: number;
+      gameEnded: boolean;
+      enteredFinale1v1: boolean;
+    }
+  | {
+      ok: false;
+      httpStatus: number;
+      code: string;
+      message: string;
+      failedAttemptUpdate?: FailedAttemptUpdate;
+      retryAfterSeconds?: number;
+    };
+
+/**
+ * Validates and computes atomic state transitions for a tag attempt.
+ * Constant-time token/code comparison prevents side-channel leaks and
+ * error messages never reveal whether a code belongs to a different player.
+ */
+export function planTagExecution(input: TagPlanInput): TagPlanResult {
+  const { phase, aliveCount, hunter, target, method, tokenOrCode, nowMs, salt } = input;
+
+  if (!TAG_ALLOWED_PHASES.has(phase)) {
+    if (phase === 'PAUSED') {
+      return {
+        ok: false,
+        httpStatus: 409,
+        code: 'GAME_PAUSED',
+        message: 'Game is currently paused by coordinators. All tags are on hold.',
+      };
+    }
+    if (phase === 'ENDED') {
+      return {
+        ok: false,
+        httpStatus: 409,
+        code: 'ROUND_ENDED',
+        message: 'Target already eliminated — Round concluded.',
+      };
+    }
+    return {
+      ok: false,
+      httpStatus: 409,
+      code: 'HUNT_NOT_ACTIVE',
+      message: 'Eliminations are not active during this phase.',
+    };
+  }
+
+  if (hunter.status !== 'ALIVE') {
+    return {
+      ok: false,
+      httpStatus: 403,
+      code: 'HUNTER_NOT_ALIVE',
+      message: 'Only active players inside the loop can register eliminations.',
+    };
+  }
+
+  if (method === 'CODE') {
+    const lockout = checkCodeLockout(hunter, nowMs);
+    if (lockout.locked) {
+      return {
+        ok: false,
+        httpStatus: 429,
+        code: 'CODE_LOCKED_OUT',
+        message: `Too many invalid attempts. Backup code entry locked for ${lockout.retryAfterSeconds}s.`,
+        retryAfterSeconds: lockout.retryAfterSeconds,
+      };
+    }
+  }
+
+  if (target.status !== 'ALIVE') {
+    return {
+      ok: false,
+      httpStatus: 409,
+      code: 'TARGET_ALREADY_ELIMINATED',
+      message:
+        aliveCount <= 1
+          ? 'Target already eliminated — Round concluded.'
+          : 'Your target was already eliminated or removed. Refreshing contract.',
+    };
+  }
+
+  if (hunter.targetId !== target.playerId || target.hunterId !== hunter.playerId) {
+    return {
+      ok: false,
+      httpStatus: 403,
+      code: 'NOT_ASSIGNED_TARGET',
+      message: 'Invalid target assignment — verify you scanned your assigned target.',
+    };
+  }
+
+  // Constant-time verification of QR token or salted 4-digit backup code
+  let verified = false;
+  if (method === 'QR') {
+    verified = timingSafeEqualStr(tokenOrCode.trim(), target.qrToken);
+  } else if (method === 'CODE') {
+    const candidateHash = hashBackupCode(tokenOrCode.trim(), salt);
+    verified = timingSafeEqualStr(candidateHash, target.backupCodeHash);
+  } else if (method === 'MARSHAL_MANUAL') {
+    const clean = tokenOrCode.trim();
+    const candidateHash = hashBackupCode(clean, salt);
+    verified =
+      timingSafeEqualStr(clean, target.qrToken) ||
+      timingSafeEqualStr(candidateHash, target.backupCodeHash);
+  }
+
+  if (!verified) {
+    if (method === 'CODE') {
+      const update = recordFailedCodeAttempt(hunter, nowMs);
+      return {
+        ok: false,
+        httpStatus: update.lockedNow ? 429 : 400,
+        code: update.lockedNow ? 'CODE_LOCKED_OUT' : 'INVALID_TARGET_CODE',
+        message: update.lockedNow
+          ? `Too many invalid codes. Locked out for ${update.retryAfterSeconds}s.`
+          : `Invalid target code — verify you entered your assigned target's 4-digit code (${update.remainingAttempts} tries left).`,
+        failedAttemptUpdate: update,
+        retryAfterSeconds: update.lockedNow ? update.retryAfterSeconds : undefined,
+      };
+    }
+    return {
+      ok: false,
+      httpStatus: 400,
+      code: 'INVALID_TARGET_QR',
+      message: 'Invalid target code — verify you scanned your assigned target.',
+    };
+  }
+
+  const newAliveCount = Math.max(1, aliveCount - 1);
+  const gameEnded = newAliveCount === 1;
+  const enteredFinale1v1 = newAliveCount === 2;
+
+  let newPhase: GamePhase = phase;
+  if (gameEnded) {
+    newPhase = 'ENDED';
+  } else if (enteredFinale1v1) {
+    newPhase = 'FINALE_1V1';
+  }
+
+  // If only 1 survivor left, clear target/hunter pointers cleanly
+  const hunterNewTargetId = gameEnded
+    ? null
+    : target.targetId === hunter.playerId
+      ? hunter.playerId // Fallback unreachable when newAliveCount >= 2
+      : target.targetId;
+
+  const inheritedTargetNewHunterId = gameEnded ? null : hunter.playerId;
+
+  return {
+    ok: true,
+    newAliveCount,
+    newPhase,
+    hunterNewTargetId,
+    inheritedTargetNewHunterId,
+    hunterNewTagsCount: hunter.tagsCount + 1,
+    gameEnded,
+    enteredFinale1v1,
+  };
+}
+
+export interface SplicePlan {
+  anchorHunterId: string;
+  anchorNewTargetId: string;
+  lateJoinerTargetId: string;
+  lateJoinerHunterId: string;
+  previousTargetId: string;
+  previousTargetNewHunterId: string;
+}
+
+/**
+ * Splices a late walk-in (`newPlayerId`) seamlessly between `anchor` (U) and `anchor.targetId` (V):
+ * U -> V becomes U -> New -> V.
+ */
+export function planLateJoinSplice(
+  anchor: Pick<PlayerAdminDoc, 'playerId' | 'status' | 'targetId'>,
+  newPlayerId: string
+): SplicePlan {
+  if (anchor.status !== 'ALIVE' || !anchor.targetId) {
+    throw new Error('Anchor player must be ALIVE with an active target to splice a late joiner.');
+  }
+  if (anchor.playerId === newPlayerId || anchor.targetId === newPlayerId) {
+    throw new Error('Late joiner ID conflicts with existing loop edge.');
+  }
+  return {
+    anchorHunterId: anchor.playerId,
+    anchorNewTargetId: newPlayerId,
+    lateJoinerHunterId: anchor.playerId,
+    lateJoinerTargetId: anchor.targetId,
+    previousTargetId: anchor.targetId,
+    previousTargetNewHunterId: newPlayerId,
+  };
+}
+
+export interface RemovalBridgePlan {
+  prevId: string | null;
+  prevNewTargetId: string | null;
+  nextId: string | null;
+  nextNewHunterId: string | null;
+  newAliveCount: number;
+  newPhase: GamePhase;
+  gameEnded: boolean;
+  enteredFinale1v1: boolean;
+}
+
+/**
+ * Bridges around a disqualified or withdrawn player with ZERO tag points awarded.
+ */
+export function planPlayerRemovalBridge(
+  target: Pick<PlayerAdminDoc, 'playerId' | 'status' | 'hunterId' | 'targetId'>,
+  aliveCount: number,
+  currentPhase: GamePhase
+): RemovalBridgePlan {
+  if (target.status !== 'ALIVE') {
+    throw new Error('Only ALIVE players need loop bridging.');
+  }
+
+  const newAliveCount = Math.max(0, aliveCount - 1);
+  const gameEnded = newAliveCount === 1;
+  const enteredFinale1v1 = newAliveCount === 2;
+
+  let newPhase: GamePhase = currentPhase;
+  if (gameEnded && TAG_ALLOWED_PHASES.has(currentPhase)) {
+    newPhase = 'ENDED';
+  } else if (enteredFinale1v1 && (currentPhase === 'OPEN_HUNT' || currentPhase === 'SHRINKING_ZONE')) {
+    newPhase = 'FINALE_1V1';
+  }
+
+  if (newAliveCount <= 1) {
+    const survivorId = target.hunterId !== target.playerId ? target.hunterId : target.targetId;
+    return {
+      prevId: survivorId,
+      prevNewTargetId: null,
+      nextId: survivorId,
+      nextNewHunterId: null,
+      newAliveCount,
+      newPhase,
+      gameEnded,
+      enteredFinale1v1: false,
+    };
+  }
+
+  return {
+    prevId: target.hunterId,
+    prevNewTargetId: target.targetId,
+    nextId: target.targetId,
+    nextNewHunterId: target.hunterId,
+    newAliveCount,
+    newPhase,
+    gameEnded: false,
+    enteredFinale1v1,
+  };
+}
+
+export interface DisputeRevertPlanResult {
+  ok: boolean;
+  conflict?: boolean;
+  message: string;
+  hunterNewTargetId?: string;
+  hunterNewTagsCount?: number;
+  restoredTargetHunterId?: string;
+  restoredTargetTargetId?: string;
+  inheritedTargetNewHunterId?: string | null;
+  newAliveCount?: number;
+  newPhase?: GamePhase;
+}
+
+/**
+ * Reverts a wrongful elimination: Hunter -> Inherited becomes Hunter -> Target -> Inherited.
+ */
+export function planDisputeRevert(input: {
+  hunter: Pick<PlayerAdminDoc, 'playerId' | 'status' | 'targetId' | 'tagsCount'>;
+  eliminatedTarget: Pick<PlayerAdminDoc, 'playerId' | 'status'>;
+  inheritedTargetId: string | null;
+  inheritedTargetStatus: PlayerAdminDoc['status'] | null;
+  aliveCount: number;
+  currentPhase: GamePhase;
+  forceOverride?: boolean;
+}): DisputeRevertPlanResult {
+  const {
+    hunter,
+    eliminatedTarget,
+    inheritedTargetId,
+    inheritedTargetStatus,
+    aliveCount,
+    currentPhase,
+    forceOverride,
+  } = input;
+
+  if (eliminatedTarget.status !== 'ELIMINATED') {
+    return {
+      ok: false,
+      message: 'Reporter is not currently marked ELIMINATED; cannot revert.',
+    };
+  }
+
+  if (hunter.status !== 'ALIVE') {
+    return {
+      ok: false,
+      conflict: true,
+      message:
+        'Hunter has subsequently been eliminated or disqualified. Manual loop override required.',
+    };
+  }
+
+  // Case: this was the winning 1v1 elimination (game transitioned to ENDED)
+  const wasFinal1v1Kill = aliveCount === 1 && currentPhase === 'ENDED';
+  if (wasFinal1v1Kill) {
+    return {
+      ok: true,
+      message: 'Final 1v1 elimination reverted. Both players restored to FINALE_1V1.',
+      hunterNewTargetId: eliminatedTarget.playerId,
+      hunterNewTagsCount: Math.max(0, hunter.tagsCount - 1),
+      restoredTargetHunterId: hunter.playerId,
+      restoredTargetTargetId: hunter.playerId,
+      inheritedTargetNewHunterId: eliminatedTarget.playerId,
+      newAliveCount: 2,
+      newPhase: 'FINALE_1V1',
+    };
+  }
+
+  if (!inheritedTargetId) {
+    return {
+      ok: false,
+      conflict: true,
+      message: 'Missing inherited target reference from elimination record.',
+    };
+  }
+
+  const chainIntact =
+    hunter.targetId === inheritedTargetId && inheritedTargetStatus === 'ALIVE';
+
+  if (!chainIntact && !forceOverride) {
+    return {
+      ok: false,
+      conflict: true,
+      message:
+        'Hunter has already tagged or switched past the inherited target. Confirm override to splice safely behind hunter.',
+    };
+  }
+
+  // If forced override when hunter moved on, splice restored player between hunter and hunter's CURRENT target
+  const nextNodeId = chainIntact ? inheritedTargetId : hunter.targetId;
+  if (!nextNodeId) {
+    return {
+      ok: false,
+      conflict: true,
+      message: 'Hunter has no active target to bridge into.',
+    };
+  }
+
+  const newAliveCount = aliveCount + 1;
+  const newPhase: GamePhase =
+    currentPhase === 'FINALE_1V1' && newAliveCount > 2 ? 'SHRINKING_ZONE' : currentPhase;
+
+  return {
+    ok: true,
+    message: chainIntact
+      ? 'Elimination reverted cleanly. Loop restored to Hunter → Target → Inherited.'
+      : 'Elimination reverted with splice override behind Hunter.',
+    hunterNewTargetId: eliminatedTarget.playerId,
+    hunterNewTagsCount: Math.max(0, hunter.tagsCount - 1),
+    restoredTargetHunterId: hunter.playerId,
+    restoredTargetTargetId: nextNodeId,
+    inheritedTargetNewHunterId: eliminatedTarget.playerId,
+    newAliveCount,
+    newPhase,
+  };
+}
+
+/**
+ * Determines which ALIVE players missed a Blackout Wave check-in deadline.
+ */
+export function planWaveClose(
+  alivePlayers: ReadonlyArray<Pick<PlayerAdminDoc, 'playerId' | 'lastSectorId'>>,
+  checkedInPlayerIds: ReadonlySet<string>
+): Array<{ playerId: string; lastSectorId: string | null }> {
+  return alivePlayers
+    .filter((p) => !checkedInPlayerIds.has(p.playerId))
+    .map((p) => ({
+      playerId: p.playerId,
+      lastSectorId: p.lastSectorId ?? null,
+    }));
+}
+
+export interface WinnersResult {
+  winnerPlayerId: string | null;
+  winnerDisplayName: string | null;
+  topHunterPlayerIds: string[];
+  topHunterDisplayNames: string[];
+  topHunterTags: number;
+}
+
+/**
+ * Dual win condition:
+ *  - Champion: Last ALIVE player; if >1 ALIVE when clock ends, highest tagsCount
+ *    among survivors, then earliest lastTagAtMs (tiebreaker).
+ *  - Top Hunter: Highest tagsCount across ALL players (even eliminated hunters).
+ */
+export function computeWinners(
+  players: ReadonlyArray<
+    Pick<PlayerAdminDoc, 'playerId' | 'displayName' | 'status' | 'tagsCount' | 'lastTagAtMs'>
+  >
+): WinnersResult {
+  const alive = players.filter((p) => p.status === 'ALIVE');
+
+  let champion: (typeof players)[number] | null = null;
+  if (alive.length === 1) {
+    champion = alive[0];
+  } else if (alive.length > 1) {
+    const sortedSurvivors = [...alive].sort((a, b) => {
+      if (b.tagsCount !== a.tagsCount) return b.tagsCount - a.tagsCount;
+      const aTime = a.lastTagAtMs ?? Number.MAX_SAFE_INTEGER;
+      const bTime = b.lastTagAtMs ?? Number.MAX_SAFE_INTEGER;
+      return aTime - bTime;
+    });
+    champion = sortedSurvivors[0];
+  }
+
+  let maxTags = 0;
+  for (const p of players) {
+    if (p.tagsCount > maxTags) maxTags = p.tagsCount;
+  }
+
+  const topHunters =
+    maxTags > 0 ? players.filter((p) => p.tagsCount === maxTags) : [];
+
+  return {
+    winnerPlayerId: champion?.playerId ?? null,
+    winnerDisplayName: champion?.displayName ?? null,
+    topHunterPlayerIds: topHunters.map((p) => p.playerId),
+    topHunterDisplayNames: topHunters.map((p) => p.displayName),
+    topHunterTags: maxTags,
+  };
+}
+
+/**
+ * Sanitizes public feed elimination messages strictly according to attributionMode.
+ * Prevents chain-reconstruction leaks by never including hunter names while ANONYMIZED/DELAYED.
+ */
+export function formatPublicEliminationMessage(input: {
+  hunterName: string;
+  targetName: string;
+  sectorName: string | null;
+  attributionMode: AttributionMode;
+  gameEnded: boolean;
+  postGameRevealUnlocked: boolean;
+}): string {
+  const {
+    hunterName,
+    targetName,
+    sectorName,
+    attributionMode,
+    gameEnded,
+    postGameRevealUnlocked,
+  } = input;
+
+  const sectorClause = sectorName ? ` in ${sectorName}` : '';
+
+  const showFull =
+    attributionMode === 'FULL' ||
+    (attributionMode === 'DELAYED' && gameEnded && postGameRevealUnlocked) ||
+    (gameEnded && postGameRevealUnlocked);
+
+  if (showFull) {
+    return `${hunterName} eliminated ${targetName}${sectorClause}.`;
+  }
+  return `${targetName} was eliminated${sectorClause}.`;
+}
+
+/**
+ * Builds public sanitized Top Hunters leaderboard.
+ */
+export function buildLeaderboard(
+  players: ReadonlyArray<
+    Pick<
+      PlayerAdminDoc,
+      'playerId' | 'badgeNumber' | 'displayName' | 'branch' | 'year' | 'tagsCount' | 'status' | 'lastTagAtMs'
+    >
+  >,
+  showNames: boolean,
+  limit = 8
+): LeaderboardEntry[] {
+  const eligible = players.filter(
+    (p) => p.status === 'ALIVE' || p.status === 'ELIMINATED' || p.status === 'DISQUALIFIED'
+  );
+
+  const sorted = [...eligible].sort((a, b) => {
+    if (b.tagsCount !== a.tagsCount) return b.tagsCount - a.tagsCount;
+    if (a.status === 'ALIVE' && b.status !== 'ALIVE') return -1;
+    if (b.status === 'ALIVE' && a.status !== 'ALIVE') return 1;
+    const aTime = a.lastTagAtMs ?? Number.MAX_SAFE_INTEGER;
+    const bTime = b.lastTagAtMs ?? Number.MAX_SAFE_INTEGER;
+    return aTime - bTime;
+  });
+
+  return sorted.slice(0, limit).map((p, idx) => ({
+    playerId: showNames ? p.playerId : `unit-${p.badgeNumber}`,
+    rank: idx + 1,
+    displayLabel: showNames
+      ? p.displayName
+      : `UNIT-${String(p.badgeNumber).padStart(3, '0')}`,
+    branch: p.branch,
+    year: p.year,
+    tagsCount: p.tagsCount,
+    status: p.status === 'ALIVE' ? 'ALIVE' : p.status === 'DISQUALIFIED' ? 'DISQUALIFIED' : 'ELIMINATED',
+  }));
+}

@@ -1,0 +1,376 @@
+'use client';
+
+import { useEffect, useState } from 'react';
+import { motion, AnimatePresence } from 'framer-motion';
+import { Award, Maximize2, Minimize2, Radio, Trophy, WifiOff } from 'lucide-react';
+import { PhaseBadge } from '@/components/PhaseBadge';
+import { SectorMapSvg } from '@/components/SectorMapSvg';
+import { usePublicGameStream } from '@/hooks/useRealtimeGame';
+import { useServerClock } from '@/hooks/useServerClock';
+import { cn, formatCountdown, formatTimeIST } from '@/lib/cn';
+
+/**
+ * 16:9 Widescreen Public LED Ticker (`/display`).
+ * Designed for 1920x1080 and 1280x720 auditorium projection (zero scrollbars,
+ * legible from 30 feet). Displays strictly sanitized public collections —
+ * zero private tokens, zero hunter->target edges.
+ */
+export default function DisplayPage() {
+  const { gameState, sectors, events, connected } = usePublicGameStream(25);
+  const { nowMs } = useServerClock(gameState?.serverTimeMs);
+  const [fullscreen, setFullscreen] = useState(false);
+
+  // Screen Wake Lock so the auditorium laptop never dims mid-game
+  useEffect(() => {
+    let wakeLock: { release: () => Promise<void> } | null = null;
+    const requestLock = async () => {
+      try {
+        const nav = navigator as Navigator & {
+          wakeLock?: { request: (type: 'screen') => Promise<{ release: () => Promise<void> }> };
+        };
+        if (nav.wakeLock) {
+          wakeLock = await nav.wakeLock.request('screen');
+        }
+      } catch {
+        // Gracefully ignore unsupported browsers
+      }
+    };
+    void requestLock();
+    return () => {
+      void wakeLock?.release().catch(() => undefined);
+    };
+  }, []);
+
+  const toggleFullscreen = () => {
+    if (!document.fullscreenElement) {
+      document.documentElement.requestFullscreen?.().then(() => setFullscreen(true)).catch(() => undefined);
+    } else {
+      document.exitFullscreen?.().then(() => setFullscreen(false)).catch(() => undefined);
+    }
+  };
+
+  const phase = gameState?.phase ?? 'LOBBY';
+  const waveActive = gameState?.activeWave?.status === 'ACTIVE';
+  const waveRemainingMs =
+    waveActive && gameState?.activeWave?.endsAtMs
+      ? Math.max(0, gameState.activeWave.endsAtMs - nowMs)
+      : 0;
+  const phaseRemainingMs = gameState?.phaseEndsAtMs
+    ? Math.max(0, gameState.phaseEndsAtMs - nowMs)
+    : null;
+
+  const totalBase = Math.max(
+    gameState?.totalCheckedIn ?? 0,
+    gameState?.aliveCount ?? 0,
+    1
+  );
+
+  return (
+    <main className="bg-tactical-grid flex h-screen w-screen flex-col overflow-hidden bg-obsidian text-ink">
+      {/* Top Oversized Telemetry Strip */}
+      <header className="flex shrink-0 items-center justify-between gap-6 border-b border-hairline bg-graphite px-6 py-3.5">
+        <div className="flex items-center gap-5">
+          <div>
+            <h1 className="text-3xl font-bold tracking-[-0.04em] text-ink lg:text-4xl">
+              BLACKOUT
+            </h1>
+            <p className="font-mono text-[10px] uppercase tracking-[0.26em] text-muted">
+              PRAVAH 2027 • SKIT JAIPUR
+            </p>
+          </div>
+          <div className="h-10 w-px bg-hairline-active" />
+          <PhaseBadge phase={phase} waveActive={waveActive} size="lg" />
+        </div>
+
+        {/* Center Hero Counter */}
+        <div className="flex items-center gap-8">
+          <div className="text-center">
+            <p className="font-mono text-[10px] uppercase tracking-[0.24em] text-muted">
+              OPERATIVES ALIVE
+            </p>
+            <p className="tabular font-mono text-4xl font-bold tracking-tight text-ink lg:text-5xl">
+              {gameState?.aliveCount ?? 0}
+              <span className="text-2xl font-medium text-muted">
+                {' '}
+                / {gameState?.totalCheckedIn ?? 0}
+              </span>
+            </p>
+          </div>
+
+          <div className="h-10 w-px bg-hairline-active" />
+
+          <div className="min-w-[140px] text-center">
+            <p className="font-mono text-[10px] uppercase tracking-[0.24em] text-muted">
+              {waveActive ? `WAVE ${gameState?.activeWave?.waveNumber} CLOCK` : 'ROUND CLOCK'}
+            </p>
+            <p
+              className={cn(
+                'tabular font-mono text-4xl font-bold tracking-wider lg:text-5xl',
+                waveActive
+                  ? 'text-amber-bright'
+                  : phaseRemainingMs !== null && phaseRemainingMs < 120_000
+                    ? 'text-crimson-bright animate-pulse'
+                    : 'text-ink'
+              )}
+            >
+              {waveActive
+                ? formatCountdown(waveRemainingMs)
+                : phaseRemainingMs !== null
+                  ? formatCountdown(phaseRemainingMs)
+                  : '--:--'}
+            </p>
+          </div>
+        </div>
+
+        {/* Right Controls */}
+        <div className="flex items-center gap-3">
+          {!connected && (
+            <span className="inline-flex items-center gap-1.5 border border-amber-signal/60 bg-amber-signal/10 px-2.5 py-1 font-mono text-[10px] uppercase tracking-wider text-amber-bright">
+              <WifiOff className="h-3.5 w-3.5" />
+              SYNC
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={toggleFullscreen}
+            aria-label="Toggle fullscreen"
+            className="flex h-10 w-10 items-center justify-center border border-hairline bg-carbon text-titanium hover:border-ink hover:text-ink"
+          >
+            {fullscreen ? (
+              <Minimize2 className="h-4 w-4" />
+            ) : (
+              <Maximize2 className="h-4 w-4" />
+            )}
+          </button>
+        </div>
+      </header>
+
+      {/* Live Blackout Wave Amber Wipe Ribbon */}
+      <AnimatePresence>
+        {waveActive && (
+          <motion.div
+            initial={{ height: 0, opacity: 0 }}
+            animate={{ height: 'auto', opacity: 1 }}
+            exit={{ height: 0, opacity: 0 }}
+            className="shrink-0 overflow-hidden border-b border-amber-signal bg-amber-signal text-obsidian"
+          >
+            <div className="flex items-center justify-between px-6 py-2 font-mono text-sm font-bold uppercase tracking-[0.18em]">
+              <span className="flex items-center gap-2">
+                <Radio className="h-4 w-4 animate-pulse" />
+                BLACKOUT WAVE {gameState?.activeWave?.waveNumber} ACTIVE — SCAN ANY OUTDOOR CHECKPOINT QR
+              </span>
+              <span className="tabular">
+                {gameState?.activeWave?.checkedInCount ?? 0} /{' '}
+                {gameState?.activeWave?.totalActiveAtStart ?? totalBase} CHECKED IN
+              </span>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Live Coordinator Announcement Bar */}
+      {gameState?.announcement && (
+        <div
+          className={cn(
+            'shrink-0 border-b px-6 py-2 text-center font-mono text-sm font-semibold uppercase tracking-[0.14em]',
+            gameState.announcement.level === 'CRITICAL'
+              ? 'border-crimson bg-crimson text-ink'
+              : gameState.announcement.level === 'WARNING'
+                ? 'border-amber-signal/60 bg-amber-signal/20 text-amber-bright'
+                : 'border-hairline bg-carbon text-ink'
+          )}
+        >
+          {gameState.announcement.text}
+        </div>
+      )}
+
+      {/* Main Split Canvas: Left SVG Map + Right Feed & Leaderboard */}
+      <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 p-4 lg:grid-cols-[1fr_380px] xl:grid-cols-[1fr_430px]">
+        {/* Left: Oversized Campus Sector Schematic */}
+        <div className="flex min-h-0 flex-col gap-3">
+          <SectorMapSvg
+            sectors={sectors}
+            lastEventSectorId={gameState?.lastEventSectorId}
+            lastEventAtMs={gameState?.lastEventAtMs}
+            nowMs={nowMs}
+            className="min-h-0 flex-1"
+          />
+          <div className="flex shrink-0 items-center justify-between border border-hairline bg-graphite px-4 py-2 font-mono text-[11px] uppercase tracking-[0.16em] text-muted">
+            <span>
+              ATTRIBUTION: {gameState?.attributionMode ?? 'ANONYMIZED'}
+            </span>
+            <span className="tabular text-titanium">
+              {gameState?.totalEliminations ?? 0} VERIFIED ELIMINATIONS
+            </span>
+            <span>NO RUNNING • NO CONTACT</span>
+          </div>
+        </div>
+
+        {/* Right Rail: Live Feed + Top Hunters */}
+        <aside className="flex min-h-0 flex-col gap-4">
+          {/* Live Sanitized Event Feed */}
+          <section className="flex min-h-0 flex-1 flex-col border border-hairline bg-graphite">
+            <div className="flex shrink-0 items-center justify-between border-b border-hairline px-4 py-2.5">
+              <span className="flex items-center gap-2 font-mono text-xs font-semibold uppercase tracking-[0.2em] text-ink">
+                <span className="h-2 w-2 animate-pulse rounded-full bg-crimson" />
+                Live Feed
+              </span>
+              <span className="font-mono text-[10px] uppercase tracking-wider text-muted">
+                REAL-TIME
+              </span>
+            </div>
+
+            <div className="min-h-0 flex-1 overflow-hidden p-3">
+              <div className="flex flex-col gap-2">
+                {events.slice(0, 12).map((ev, idx) => (
+                  <div
+                    key={ev.id}
+                    className={cn(
+                      'animate-ticker-in border border-hairline bg-obsidian px-3 py-2.5',
+                      idx === 0 && ev.type === 'ELIMINATION' && 'border-crimson/60',
+                      idx === 0 && ev.type === 'WAVE_START' && 'border-amber-signal/60'
+                    )}
+                  >
+                    <div className="flex items-center justify-between gap-2 font-mono text-[10px] uppercase tracking-wider text-muted">
+                      <span
+                        className={cn(
+                          ev.type === 'ELIMINATION' && 'text-crimson-bright',
+                          (ev.type === 'WAVE_START' || ev.type === 'SECTOR_CHANGE') &&
+                            'text-amber-bright',
+                          ev.type === 'GAME_OVER' && 'text-emerald-bright'
+                        )}
+                      >
+                        {ev.type.replace('_', ' ')}
+                      </span>
+                      <span className="tabular">{formatTimeIST(ev.timestampMs)}</span>
+                    </div>
+                    <p className="mt-1 text-sm font-medium leading-snug text-ink">
+                      {ev.message}
+                    </p>
+                  </div>
+                ))}
+                {events.length === 0 && (
+                  <p className="py-10 text-center font-mono text-xs uppercase tracking-wider text-muted">
+                    Awaiting first transmission...
+                  </p>
+                )}
+              </div>
+            </div>
+          </section>
+
+          {/* Compact Top Hunters Leaderboard */}
+          <section className="shrink-0 border border-hairline bg-graphite">
+            <div className="flex items-center justify-between border-b border-hairline px-4 py-2.5">
+              <span className="flex items-center gap-2 font-mono text-xs font-semibold uppercase tracking-[0.2em] text-ink">
+                <Award className="h-3.5 w-3.5 text-amber-bright" />
+                Top Hunters
+              </span>
+              <span className="font-mono text-[10px] uppercase tracking-wider text-muted">
+                {gameState?.showLeaderboardNames ? 'NAMES LIVE' : 'CODED IDS'}
+              </span>
+            </div>
+
+            <div className="divide-y divide-hairline">
+              {(gameState?.leaderboard ?? []).slice(0, 5).map((entry) => (
+                <div
+                  key={`${entry.rank}-${entry.playerId}`}
+                  className="flex items-center justify-between px-4 py-2 text-sm"
+                >
+                  <div className="flex min-w-0 items-center gap-3">
+                    <span className="tabular font-mono text-xs font-semibold text-muted">
+                      {String(entry.rank).padStart(2, '0')}
+                    </span>
+                    <span className="truncate font-semibold text-ink">
+                      {entry.displayLabel}
+                    </span>
+                    <span
+                      className={cn(
+                        'shrink-0 font-mono text-[9px] uppercase tracking-wider',
+                        entry.status === 'ALIVE'
+                          ? 'text-emerald-bright'
+                          : 'text-muted'
+                      )}
+                    >
+                      {entry.status === 'ALIVE' ? 'LIVE' : 'OUT'}
+                    </span>
+                  </div>
+                  <span className="tabular font-mono text-base font-bold text-amber-bright">
+                    {entry.tagsCount}
+                  </span>
+                </div>
+              ))}
+              {(!gameState?.leaderboard || gameState.leaderboard.length === 0) && (
+                <p className="px-4 py-4 text-center font-mono text-[11px] uppercase tracking-wider text-muted">
+                  Standings populate on first tag
+                </p>
+              )}
+            </div>
+          </section>
+        </aside>
+      </div>
+
+      {/* FINAL 1v1 SHOWDOWN Dramatic Overlay */}
+      <AnimatePresence>
+        {phase === 'FINALE_1V1' && (
+          <motion.div
+            initial={{ opacity: 0, y: 20 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0 }}
+            className="pointer-events-none fixed bottom-6 left-1/2 z-40 -translate-x-1/2 border border-crimson bg-obsidian/95 px-8 py-3 text-center"
+          >
+            <p className="font-mono text-sm font-bold uppercase tracking-[0.28em] text-crimson-bright animate-pulse">
+              FINAL 1v1 SHOWDOWN — CONVERGE ON MAIN GROUND HUB
+            </p>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* CHAMPION / TOP HUNTER Full-Screen Podium Overlay */}
+      <AnimatePresence>
+        {phase === 'ENDED' && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-obsidian/95 p-8 text-center backdrop-blur-sm"
+          >
+            <Trophy className="h-16 w-16 text-amber-bright" />
+            <p className="mt-4 font-mono text-sm uppercase tracking-[0.34em] text-muted">
+              BLACKOUT // PRAVAH 2027 • SKIT JAIPUR
+            </p>
+            <h2 className="mt-6 text-6xl font-bold tracking-[-0.04em] text-ink lg:text-8xl">
+              {gameState?.winnerDisplayName || 'CHAMPION'}
+            </h2>
+            <p className="mt-3 font-mono text-base font-semibold uppercase tracking-[0.28em] text-emerald-bright">
+              LAST OPERATIVE STANDING — CHAMPION
+            </p>
+
+            <div className="mt-10 grid min-w-[360px] grid-cols-2 gap-8 border-y border-hairline py-6">
+              <div>
+                <p className="font-mono text-xs uppercase tracking-[0.2em] text-muted">
+                  TOP HUNTER
+                </p>
+                <p className="mt-2 text-2xl font-bold text-ink">
+                  {gameState?.topHunterDisplayNames?.length
+                    ? gameState.topHunterDisplayNames.join(' / ')
+                    : '—'}
+                </p>
+                <p className="tabular mt-1 font-mono text-sm text-amber-bright">
+                  {gameState?.topHunterTags ?? 0} VERIFIED TAGS
+                </p>
+              </div>
+              <div className="border-l border-hairline pl-8">
+                <p className="font-mono text-xs uppercase tracking-[0.2em] text-muted">
+                  TOTAL ELIMINATIONS
+                </p>
+                <p className="tabular mt-2 font-mono text-4xl font-bold text-ink">
+                  {gameState?.totalEliminations ?? 0}
+                </p>
+              </div>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </main>
+  );
+}

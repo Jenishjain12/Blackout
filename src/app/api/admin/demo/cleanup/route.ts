@@ -1,0 +1,112 @@
+import { NextResponse } from 'next/server';
+import { getAdminDb } from '@/lib/firebase-admin';
+import { verifyAdminAuth } from '@/lib/auth';
+import { DEFAULT_SECTORS } from '@/lib/constants';
+import {
+  addPublicEvent,
+  recomputeAndUpdatePublicState,
+  writeAuditLog,
+} from '@/lib/server-game';
+import type { PlayerAdminDoc } from '@/types/game';
+
+/**
+ * Cleanly wipes ONLY `isDemo: true` players without touching any real participant registrations.
+ */
+export async function POST(req: Request) {
+  const auth = await verifyAdminAuth(req);
+  if (!auth.ok) return auth.response;
+
+  const db = getAdminDb();
+  const nowMs = Date.now();
+
+  try {
+    const demoSnap = await db
+      .collection('players_admin')
+      .where('isDemo', '==', true)
+      .get();
+
+    const batch = db.batch();
+    let removedCount = 0;
+
+    for (const d of demoSnap.docs) {
+      const p = d.data() as PlayerAdminDoc;
+      batch.delete(d.ref);
+      if (p.uid) batch.delete(db.collection('players_private').doc(p.uid));
+      removedCount++;
+    }
+
+    // Restore default sector statuses if no real players are alive
+    const realAliveSnap = await db
+      .collection('players_admin')
+      .where('status', '==', 'ALIVE')
+      .get();
+    const realAliveCount = realAliveSnap.docs.filter(
+      (d) => !(d.data() as PlayerAdminDoc).isDemo
+    ).length;
+
+    if (realAliveCount === 0) {
+      for (const s of DEFAULT_SECTORS) {
+        batch.set(
+          db.collection('sectors').doc(s.id),
+          { status: 'ACTIVE', lastEliminationAtMs: null },
+          { merge: true }
+        );
+      }
+    }
+
+    await batch.commit();
+
+    // If no real alive players remain, clear demo-only public feed & reset lobby
+    if (realAliveCount === 0) {
+      const eventsSnap = await db.collection('public_events').limit(400).get();
+      if (!eventsSnap.empty) {
+        const evBatch = db.batch();
+        for (const ev of eventsSnap.docs) evBatch.delete(ev.ref);
+        await evBatch.commit();
+      }
+      await recomputeAndUpdatePublicState({
+        phase: 'LOBBY',
+        previousPhase: null,
+        phaseEndsAtMs: null,
+        gameStartedAtMs: null,
+        gameEndedAtMs: null,
+        activeWave: null,
+        totalEliminations: 0,
+        winnerPlayerId: null,
+        winnerDisplayName: null,
+        announcement: null,
+        showLeaderboardNames: false,
+        postGameRevealUnlocked: false,
+        lastEventSectorId: null,
+        lastEventAtMs: null,
+      });
+      await addPublicEvent(
+        {
+          type: 'PHASE_CHANGE',
+          message: 'Demo data wiped. System ready for Pravah 2027 check-in.',
+          attributionState: 'ANONYMIZED',
+        },
+        nowMs
+      );
+    } else {
+      await recomputeAndUpdatePublicState();
+    }
+
+    await writeAuditLog({
+      action: 'DEMO_CLEANED',
+      actorRole: 'ADMIN',
+      actorId: auth.user.uid,
+      actorLabel: auth.user.email || 'Admin',
+      metadata: { removedCount, realAliveCount },
+    });
+
+    return NextResponse.json({
+      ok: true,
+      removedCount,
+      message: `Removed ${removedCount} demo player(s). Real participant records untouched.`,
+    });
+  } catch (err) {
+    console.error('[api/admin/demo/cleanup]', err);
+    return NextResponse.json({ error: 'Failed to wipe demo data.' }, { status: 500 });
+  }
+}

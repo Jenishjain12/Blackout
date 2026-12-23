@@ -1,0 +1,65 @@
+import crypto from 'node:crypto';
+import { NextResponse } from 'next/server';
+import { verifyAdminAuth } from '@/lib/auth';
+import { adminAnnouncementSchema } from '@/lib/validation';
+import {
+  addPublicEvent,
+  gameStateRef,
+  getOrInitGameState,
+  writeAuditLog,
+} from '@/lib/server-game';
+
+export async function POST(req: Request) {
+  const auth = await verifyAdminAuth(req);
+  if (!auth.ok) return auth.response;
+
+  let body: unknown;
+  try {
+    body = await req.json();
+  } catch {
+    return NextResponse.json({ error: 'Invalid JSON body.' }, { status: 400 });
+  }
+
+  const parsed = adminAnnouncementSchema.safeParse(body);
+  if (!parsed.success) {
+    return NextResponse.json(
+      { error: parsed.error.issues[0]?.message || 'Invalid announcement.' },
+      { status: 400 }
+    );
+  }
+
+  const nowMs = Date.now();
+  const state = await getOrInitGameState();
+
+  if (parsed.data.clear || !parsed.data.text) {
+    await gameStateRef().set({ announcement: null, updatedAtMs: nowMs }, { merge: true });
+    return NextResponse.json({ ok: true, cleared: true });
+  }
+
+  const announcement = {
+    id: crypto.randomUUID(),
+    text: parsed.data.text,
+    level: parsed.data.level,
+    createdAtMs: nowMs,
+  };
+
+  await gameStateRef().set({ announcement, updatedAtMs: nowMs }, { merge: true });
+  await addPublicEvent(
+    {
+      type: 'ANNOUNCEMENT',
+      message: `${parsed.data.level}: ${parsed.data.text}`,
+      attributionState: state.attributionMode,
+    },
+    nowMs
+  );
+
+  await writeAuditLog({
+    action: 'ANNOUNCEMENT_BROADCAST',
+    actorRole: 'ADMIN',
+    actorId: auth.user.uid,
+    actorLabel: auth.user.email || 'Admin',
+    metadata: announcement,
+  });
+
+  return NextResponse.json({ ok: true, announcement });
+}

@@ -1,0 +1,80 @@
+rules_version = '2';
+
+// ==============================================================================
+// BLACKOUT // PRAVAH 2027 — FIRESTORE SECURITY RULES
+// Security Model:
+//   - Zero direct client writes to ANY collection. Every state change goes
+//     through authenticated Next.js Route Handlers using firebase-admin.
+//   - Secret collections (players_admin, audit_log, checkpoints, waves,
+//     disputes, server_secrets) are strictly closed to all clients.
+//   - Public real-time listeners are allowed strictly on sanitized docs:
+//     game_state/current, sectors, public_events, and leaderboard_public.
+//   - players_private/{uid} is readable ONLY by the owning authenticated UID.
+//     It never contains hunterId, qrToken, backupCode, or other players' IDs.
+// ==============================================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Public game telemetry & phase state (sanitized)
+    match /game_state/{docId} {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    // Public campus sectors for SVG schematic map
+    match /sectors/{sectorId} {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    // Pre-sanitized public elimination / wave feed (respects attributionMode)
+    match /public_events/{eventId} {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    // Public sanitized Top Hunters / standings snapshot
+    match /leaderboard_public/{entryId} {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    // Player private HUD state — strictly scoped to owning Firebase Auth UID
+    match /players_private/{uid} {
+      allow read: if request.auth != null && request.auth.uid == uid;
+      allow write: if false;
+    }
+
+    // ---- SERVER-ONLY COLLECTIONS (Admin SDK bypasses rules) ----
+
+    match /players_admin/{playerId} {
+      allow read, write: if false;
+    }
+
+    match /waves/{waveId} {
+      allow read, write: if false;
+    }
+
+    match /disputes/{disputeId} {
+      allow read, write: if false;
+    }
+
+    match /audit_log/{logId} {
+      allow read, write: if false;
+    }
+
+    match /checkpoints/{checkpointId} {
+      allow read, write: if false;
+    }
+
+    match /rate_limits/{keyId} {
+      allow read, write: if false;
+    }
+
+    // Default deny everything else
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

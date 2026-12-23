@@ -1,0 +1,90 @@
+// ==============================================================================
+// BLACKOUT QR PAYLOAD CODEC
+// Strictly prefixes QR types so scanning the wrong sticker returns a clear message.
+// ==============================================================================
+
+export type QrKind = 'CLAIM' | 'TAG' | 'CHECKPOINT' | 'UNKNOWN';
+
+export interface ParsedQrPayload {
+  kind: QrKind;
+  token: string;
+  raw: string;
+}
+
+export const QR_PREFIX_CLAIM = 'BLK:CLAIM:';
+export const QR_PREFIX_TAG = 'BLK:TAG:';
+export const QR_PREFIX_CHECKPOINT = 'BLK:CHK:';
+
+export function buildClaimQrPayload(joinCode: string): string {
+  return `${QR_PREFIX_CLAIM}${joinCode.trim().toUpperCase()}`;
+}
+
+export function buildTagQrPayload(qrToken: string): string {
+  return `${QR_PREFIX_TAG}${qrToken.trim()}`;
+}
+
+export function buildCheckpointQrPayload(checkpointToken: string): string {
+  return `${QR_PREFIX_CHECKPOINT}${checkpointToken.trim()}`;
+}
+
+export function parseQrPayload(rawInput: string): ParsedQrPayload {
+  const raw = rawInput.trim();
+  const upper = raw.toUpperCase();
+
+  if (upper.startsWith(QR_PREFIX_CLAIM)) {
+    return {
+      kind: 'CLAIM',
+      token: raw.slice(QR_PREFIX_CLAIM.length).trim().toUpperCase(),
+      raw,
+    };
+  }
+  if (upper.startsWith(QR_PREFIX_TAG)) {
+    return {
+      kind: 'TAG',
+      token: raw.slice(QR_PREFIX_TAG.length).trim(),
+      raw,
+    };
+  }
+  if (upper.startsWith(QR_PREFIX_CHECKPOINT)) {
+    return {
+      kind: 'CHECKPOINT',
+      token: raw.slice(QR_PREFIX_CHECKPOINT.length).trim(),
+      raw,
+    };
+  }
+
+  // Handle URL-encoded checkpoint links e.g. https://.../play?chk=TOKEN
+  try {
+    if (raw.startsWith('http://') || raw.startsWith('https://')) {
+      const url = new URL(raw);
+      const claim = url.searchParams.get('claim');
+      if (claim) {
+        return { kind: 'CLAIM', token: claim.trim().toUpperCase(), raw };
+      }
+      const chk = url.searchParams.get('chk');
+      if (chk) {
+        return { kind: 'CHECKPOINT', token: chk.trim(), raw };
+      }
+    }
+  } catch {
+    // Ignore malformed URLs
+  }
+
+  return { kind: 'UNKNOWN', token: raw, raw };
+}
+
+export function describeWrongQrError(expected: Exclude<QrKind, 'UNKNOWN'>, actual: QrKind): string {
+  if (actual === expected) return '';
+  if (actual === 'CHECKPOINT') {
+    return "That's an outdoor Checkpoint QR — open CHECK-IN to scan it during a Blackout Wave.";
+  }
+  if (actual === 'CLAIM') {
+    return "That's a Badge Claim QR (front of lanyard) — scan the hidden Target QR inside the flap instead.";
+  }
+  if (actual === 'TAG') {
+    return expected === 'CHECKPOINT'
+      ? "That's a player's Target QR — scan an outdoor Checkpoint QR poster instead."
+      : "That's a Target Elimination QR — use it inside the ELIMINATE TARGET scanner.";
+  }
+  return 'Unrecognized QR code. Ensure you are scanning an official BLACKOUT Pravah 2027 code.';
+}

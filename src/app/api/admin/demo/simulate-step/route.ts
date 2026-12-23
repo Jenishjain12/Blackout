@@ -1,0 +1,248 @@
+import crypto from 'node:crypto';
+import { NextResponse } from 'next/server';
+import { getAdminDb } from '@/lib/firebase-admin';
+import { verifyAdminAuth } from '@/lib/auth';
+import { adminDemoSimulateSchema } from '@/lib/validation';
+import { executeAtomicTag } from '@/lib/tag-transaction';
+import { generateRotatingWaveCode, planWaveClose } from '@/lib/game-engine';
+import {
+  addPublicEvent,
+  gameStateRef,
+  getOrInitGameState,
+  getSectorMap,
+  recomputeAndUpdatePublicState,
+} from '@/lib/server-game';
+import type { PlayerAdminDoc, SectorDoc, WaveDoc } from '@/types/game';
+
+/**
+ * Triggers one realistic game beat for faculty/committee demos:
+ * elimination tag, Blackout Wave start/close with camper exposure, or sector shrink.
+ */
+export async function POST(req: Request) {
+  const auth = await verifyAdminAuth(req);
+  if (!auth.ok) return auth.response;
+
+  let body: unknown = {};
+  try {
+    body = await req.json();
+  } catch {
+    body = {};
+  }
+  const parsed = adminDemoSimulateSchema.safeParse(body);
+  const requestedType = parsed.success ? parsed.data.type : 'AUTO';
+
+  const db = getAdminDb();
+  const state = await getOrInitGameState();
+  const sectorMap = await getSectorMap();
+  const nowMs = Date.now();
+
+  const aliveSnap = await db
+    .collection('players_admin')
+    .where('status', '==', 'ALIVE')
+    .get();
+  const alive = aliveSnap.docs.map((d) => d.data() as PlayerAdminDoc);
+
+  if (alive.length < 2) {
+    return NextResponse.json(
+      { error: 'Need at least 2 alive players to simulate events. Seed demo players first.' },
+      { status: 400 }
+    );
+  }
+
+  let step = requestedType;
+  if (step === 'AUTO') {
+    if (state.activeWave?.status === 'ACTIVE') {
+      step = 'WAVE_CLOSE';
+    } else if (state.totalEliminations === 2 && !state.activeWave) {
+      step = 'WAVE_START';
+    } else if (alive.length === 8) {
+      step = 'SHRINK_SECTOR';
+    } else {
+      step = 'TAG';
+    }
+  }
+
+  try {
+    if (step === 'TAG') {
+      const hunter = alive[crypto.randomInt(0, alive.length)];
+      const targetDoc = alive.find((p) => p.playerId === hunter.targetId);
+      if (!targetDoc) {
+        return NextResponse.json({ error: 'Selected hunter has no active target.' }, { status: 409 });
+      }
+      const sectorList = Array.from(sectorMap.values()).filter((s) => s.status !== 'LOCKED');
+      const randomSector = sectorList[crypto.randomInt(0, sectorList.length)] ?? null;
+
+      const res = await executeAtomicTag({
+        hunterPlayerId: hunter.playerId,
+        method: 'QR',
+        tokenOrCode: targetDoc.qrToken,
+        sectorId: randomSector?.id ?? null,
+        actorRole: 'SYSTEM',
+        actorId: auth.user.uid,
+        actorLabel: 'Demo Simulator',
+        note: 'Committee Demo Step',
+      });
+
+      if (!res.ok) {
+        return NextResponse.json({ error: res.message }, { status: res.httpStatus });
+      }
+
+      return NextResponse.json({
+        ok: true,
+        step: 'TAG',
+        message: `Simulated elimination in ${randomSector?.name || 'campus'} — ${res.newAliveCount} alive.${res.gameEnded ? ' CHAMPION CROWNED!' : ''}`,
+      });
+    }
+
+    if (step === 'WAVE_START') {
+      const wavesSnap = await db.collection('waves').orderBy('waveNumber', 'desc').limit(1).get();
+      const waveNumber = wavesSnap.empty
+        ? 1
+        : ((wavesSnap.docs[0].data() as WaveDoc).waveNumber ?? 0) + 1;
+      const waveRef = db.collection('waves').doc();
+      const endsAtMs = nowMs + 10 * 60 * 1000;
+      const wave: WaveDoc = {
+        waveId: waveRef.id,
+        waveNumber,
+        startedAtMs: nowMs,
+        endsAtMs,
+        closedAtMs: null,
+        status: 'ACTIVE',
+        instructions: 'Scan any outdoor Checkpoint QR before the timer hits 00:00.',
+        requireRotatingCode: false,
+        requiredCheckpointsCount: 1,
+        checkedInPlayerIds: [],
+        exposedPlayerIds: [],
+        exposedCount: 0,
+        totalActiveAtStart: alive.length,
+        checkpoints: Array.from(sectorMap.values()).slice(0, 4).map((s) => ({
+          checkpointId: `chk-${s.id}`,
+          label: `${s.name} Poster`,
+          sectorId: s.id,
+          sectorName: s.name,
+          rotatingCode: generateRotatingWaveCode(),
+        })),
+      };
+      await waveRef.set(wave);
+      await gameStateRef().set(
+        {
+          activeWave: {
+            waveId: wave.waveId,
+            waveNumber,
+            status: 'ACTIVE',
+            startedAtMs: nowMs,
+            endsAtMs,
+            instructions: wave.instructions,
+            requireRotatingCode: false,
+            checkedInCount: 0,
+            totalActiveAtStart: alive.length,
+            exposedCount: 0,
+          },
+          updatedAtMs: nowMs,
+        },
+        { merge: true }
+      );
+      await addPublicEvent(
+        {
+          type: 'WAVE_START',
+          waveNumber,
+          message: `BLACKOUT WAVE ${waveNumber} ACTIVE — 10m to scan an outdoor Checkpoint QR.`,
+          attributionState: state.attributionMode,
+        },
+        nowMs
+      );
+      return NextResponse.json({
+        ok: true,
+        step: 'WAVE_START',
+        message: `Launched Blackout Wave ${waveNumber}. Click Auto-Simulate again to close wave & expose campers.`,
+      });
+    }
+
+    if (step === 'WAVE_CLOSE' && state.activeWave?.status === 'ACTIVE') {
+      // Simulate ~75% check-in rate so 25% campers get exposed
+      const checkedIds = new Set<string>();
+      for (let i = 0; i < alive.length; i++) {
+        if (i % 4 !== 0) checkedIds.add(alive[i].playerId);
+      }
+      const campers = planWaveClose(alive, checkedIds);
+      const batch = db.batch();
+      for (const c of campers) {
+        batch.update(db.collection('players_admin').doc(c.playerId), {
+          isPingExposed: true,
+          exposedAtMs: nowMs,
+          updatedAtMs: nowMs,
+        });
+      }
+      batch.update(db.collection('waves').doc(state.activeWave.waveId), {
+        status: 'CLOSED',
+        closedAtMs: nowMs,
+        checkedInPlayerIds: Array.from(checkedIds),
+        exposedPlayerIds: campers.map((c) => c.playerId),
+        exposedCount: campers.length,
+      });
+      batch.set(
+        gameStateRef(),
+        {
+          activeWave: {
+            ...state.activeWave,
+            status: 'CLOSED',
+            checkedInCount: checkedIds.size,
+            exposedCount: campers.length,
+          },
+          updatedAtMs: nowMs,
+        },
+        { merge: true }
+      );
+      await batch.commit();
+
+      await addPublicEvent(
+        {
+          type: 'WAVE_END',
+          waveNumber: state.activeWave.waveNumber,
+          message: `BLACKOUT WAVE ${state.activeWave.waveNumber} CLOSED — ${campers.length} operative(s) exposed. Broad sector pings sent to hunters.`,
+          attributionState: state.attributionMode,
+        },
+        nowMs
+      );
+      return NextResponse.json({
+        ok: true,
+        step: 'WAVE_CLOSE',
+        message: `Closed wave: ${checkedIds.size} safe, ${campers.length} campers exposed.`,
+      });
+    }
+
+    // SHRINK_SECTOR
+    const sectors = Array.from(sectorMap.values()).sort((a, b) => b.order - a.order);
+    const outerActive = sectors.find((s) => !s.isCentralHub && s.status === 'ACTIVE');
+    const outerClosing = sectors.find((s) => !s.isCentralHub && s.status === 'CLOSING_SOON');
+    const targetSector: SectorDoc | undefined = outerClosing ?? outerActive;
+    if (!targetSector) {
+      return NextResponse.json({
+        ok: true,
+        step: 'SHRINK_SECTOR',
+        message: 'Only the Central Hub remains active!',
+      });
+    }
+    const nextStatus = targetSector.status === 'ACTIVE' ? 'CLOSING_SOON' : 'LOCKED';
+    await db.collection('sectors').doc(targetSector.id).update({ status: nextStatus });
+    await recomputeAndUpdatePublicState({ phase: 'SHRINKING_ZONE' });
+    await addPublicEvent(
+      {
+        type: 'SECTOR_CHANGE',
+        sectorId: targetSector.id,
+        sectorName: targetSector.name,
+        message: `PERIMETER UPDATE: ${targetSector.name} → ${nextStatus.replace('_', ' ')}`,
+        attributionState: state.attributionMode,
+      },
+      nowMs
+    );
+    return NextResponse.json({
+      ok: true,
+      step: 'SHRINK_SECTOR',
+      message: `${targetSector.name} moved to ${nextStatus.replace('_', ' ')}.`,
+    });
+  } catch (err) {
+    console.error('[api/admin/demo/simulate-step]', err);
+    return NextResponse.json({ error: 'Simulation step failed.' }, { status: 500 });
+  }
+}

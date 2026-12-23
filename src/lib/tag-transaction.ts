@@ -1,0 +1,446 @@
+// ==============================================================================
+// BLACKOUT // ATOMIC TAG TRANSACTION SERVICE
+// Shared by /api/play/tag, /api/marshal/manual-tag, and /api/admin/demo/simulate-step.
+// ==============================================================================
+
+import { getAdminDb } from '@/lib/firebase-admin';
+import {
+  buildLeaderboard,
+  computeWinners,
+  formatPublicEliminationMessage,
+  planTagExecution,
+} from '@/lib/game-engine';
+import {
+  composePlayerPrivateDoc,
+  gameStateRef,
+  getSectorMap,
+  writePrivatePlayerInTx,
+} from '@/lib/server-game';
+import type {
+  AuditLogDoc,
+  EliminationMethod,
+  GameStatePublic,
+  PlayerAdminDoc,
+  PublicEventDoc,
+} from '@/types/game';
+
+export interface ExecuteAtomicTagParams {
+  hunterPlayerId: string;
+  method: 'QR' | 'CODE' | 'MARSHAL_MANUAL';
+  tokenOrCode: string;
+  sectorId?: string | null;
+  actorRole: 'PLAYER' | 'MARSHAL' | 'ADMIN' | 'SYSTEM';
+  actorId: string;
+  actorLabel: string;
+  note?: string;
+  idempotencyKey?: string;
+}
+
+export type ExecuteAtomicTagResponse =
+  | {
+      ok: true;
+      eliminatedTargetName: string;
+      newTargetName: string | null;
+      hunterTagsCount: number;
+      newAliveCount: number;
+      gameEnded: boolean;
+      enteredFinale1v1: boolean;
+      publicEventId: string;
+    }
+  | {
+      ok: false;
+      httpStatus: number;
+      code: string;
+      message: string;
+      retryAfterSeconds?: number;
+    };
+
+export async function executeAtomicTag(
+  params: ExecuteAtomicTagParams
+): Promise<ExecuteAtomicTagResponse> {
+  const db = getAdminDb();
+  const sectorMap = await getSectorMap();
+  const nowMs = Date.now();
+
+  // Optional idempotency guard for flaky outdoor 4G double-taps
+  if (params.idempotencyKey) {
+    const idemRef = db.collection('rate_limits').doc(`idem_${params.idempotencyKey}`);
+    const existingIdem = await idemRef.get();
+    if (existingIdem.exists) {
+      const cached = existingIdem.data() as ExecuteAtomicTagResponse;
+      if (cached.ok) return cached;
+    }
+  }
+
+  const txResult = await db.runTransaction(async (tx): Promise<ExecuteAtomicTagResponse> => {
+    const gsRef = gameStateRef();
+    const gsSnap = await tx.get(gsRef);
+    if (!gsSnap.exists) {
+      return {
+        ok: false,
+        httpStatus: 409,
+        code: 'GAME_NOT_INITIALIZED',
+        message: 'Game session has not been initialized yet.',
+      };
+    }
+    const gameState = gsSnap.data() as GameStatePublic;
+
+    const hunterRef = db.collection('players_admin').doc(params.hunterPlayerId);
+    const hunterSnap = await tx.get(hunterRef);
+    if (!hunterSnap.exists) {
+      return {
+        ok: false,
+        httpStatus: 404,
+        code: 'HUNTER_NOT_FOUND',
+        message: 'Hunter profile not found.',
+      };
+    }
+    const hunter = hunterSnap.data() as PlayerAdminDoc;
+
+    if (!hunter.targetId) {
+      return {
+        ok: false,
+        httpStatus: 409,
+        code: 'NO_ACTIVE_TARGET',
+        message:
+          gameState.phase === 'ENDED'
+            ? 'Target already eliminated — Round concluded.'
+            : 'No active target assigned right now.',
+      };
+    }
+
+    const targetRef = db.collection('players_admin').doc(hunter.targetId);
+    const targetSnap = await tx.get(targetRef);
+    if (!targetSnap.exists) {
+      return {
+        ok: false,
+        httpStatus: 409,
+        code: 'TARGET_NOT_FOUND',
+        message: 'Assigned target record missing. Alert a coordinator.',
+      };
+    }
+    const target = targetSnap.data() as PlayerAdminDoc;
+
+    // Fetch inherited target inside same transaction so we can rewire cleanly
+    let inheritedTarget: PlayerAdminDoc | null = null;
+    const inheritedRef =
+      target.targetId && target.targetId !== hunter.playerId
+        ? db.collection('players_admin').doc(target.targetId)
+        : null;
+    if (inheritedRef) {
+      const inhSnap = await tx.get(inheritedRef);
+      if (inhSnap.exists) {
+        inheritedTarget = inhSnap.data() as PlayerAdminDoc;
+      }
+    }
+
+    // Recompute alive count accurately from player docs to prevent drift
+    const allPlayersSnap = await tx.get(db.collection('players_admin'));
+    const allPlayers = allPlayersSnap.docs.map((d) => d.data() as PlayerAdminDoc);
+    const currentAliveCount = allPlayers.filter((p) => p.status === 'ALIVE').length;
+
+    const plan = planTagExecution({
+      phase: gameState.phase,
+      aliveCount: currentAliveCount,
+      hunter,
+      target,
+      method: params.method,
+      tokenOrCode: params.tokenOrCode,
+      nowMs,
+    });
+
+    if (!plan.ok) {
+      // Persist rate-limit / lockout counters atomically when a backup code fails
+      if (plan.failedAttemptUpdate) {
+        tx.update(hunterRef, {
+          failedCodeAttempts: plan.failedAttemptUpdate.failedCodeAttempts,
+          failedCodeWindowStartMs: plan.failedAttemptUpdate.failedCodeWindowStartMs,
+          codeLockoutUntilMs: plan.failedAttemptUpdate.codeLockoutUntilMs,
+          updatedAtMs: nowMs,
+        });
+        if (hunter.uid) {
+          const privRef = db.collection('players_private').doc(hunter.uid);
+          tx.set(
+            privRef,
+            {
+              codeLockoutUntilMs: plan.failedAttemptUpdate.codeLockoutUntilMs,
+              updatedAtMs: nowMs,
+            },
+            { merge: true }
+          );
+        }
+        const auditRef = db.collection('audit_log').doc();
+        const auditDoc: AuditLogDoc = {
+          logId: auditRef.id,
+          action: plan.failedAttemptUpdate.lockedNow
+            ? 'BACKUP_CODE_LOCKOUT'
+            : 'BACKUP_CODE_FAILED',
+          actorRole: params.actorRole,
+          actorId: params.actorId,
+          actorLabel: params.actorLabel,
+          subjectPlayerId: hunter.playerId,
+          targetPlayerId: target.playerId,
+          metadata: {
+            attempts: plan.failedAttemptUpdate.failedCodeAttempts,
+            lockedNow: plan.failedAttemptUpdate.lockedNow,
+          },
+          timestampMs: nowMs,
+        };
+        tx.set(auditRef, auditDoc);
+      }
+
+      return {
+        ok: false,
+        httpStatus: plan.httpStatus,
+        code: plan.code,
+        message: plan.message,
+        retryAfterSeconds: plan.retryAfterSeconds,
+      };
+    }
+
+    const effectiveSectorId =
+      params.sectorId && sectorMap.has(params.sectorId)
+        ? params.sectorId
+        : target.lastSectorId && sectorMap.has(target.lastSectorId)
+          ? target.lastSectorId
+          : null;
+    const effectiveSectorName = effectiveSectorId
+      ? sectorMap.get(effectiveSectorId)?.name ?? null
+      : null;
+
+    const eliminationMethod: EliminationMethod = params.method;
+    const publicEventRef = db.collection('public_events').doc();
+    const waveNumber =
+      gameState.activeWave?.status === 'ACTIVE'
+        ? gameState.activeWave.waveNumber
+        : target.lastCheckInWaveNumber || null;
+
+    // 1. Update Hunter
+    const updatedHunter: PlayerAdminDoc = {
+      ...hunter,
+      targetId: plan.hunterNewTargetId,
+      hunterId: plan.gameEnded ? null : hunter.hunterId,
+      tagsCount: plan.hunterNewTagsCount,
+      lastTagAtMs: nowMs,
+      lastSectorId: effectiveSectorId ?? hunter.lastSectorId,
+      failedCodeAttempts: 0,
+      failedCodeWindowStartMs: 0,
+      codeLockoutUntilMs: null,
+      updatedAtMs: nowMs,
+    };
+    tx.set(hunterRef, updatedHunter);
+
+    // 2. Update Eliminated Target
+    const updatedTarget: PlayerAdminDoc = {
+      ...target,
+      status: 'ELIMINATED',
+      targetId: null,
+      hunterId: null,
+      isPingExposed: false,
+      eliminatedAtMs: nowMs,
+      eliminatedById: hunter.playerId,
+      eliminatedByName: hunter.displayName,
+      eliminationMethod,
+      eliminationSectorId: effectiveSectorId,
+      eliminationWaveNumber: waveNumber,
+      eliminationEventId: publicEventRef.id,
+      updatedAtMs: nowMs,
+    };
+    tx.set(targetRef, updatedTarget);
+
+    // 3. Rewire Inherited Target's hunter pointer (unless game ended or 1v1 where inherited === hunter)
+    let updatedInherited: PlayerAdminDoc | null = null;
+    if (!plan.gameEnded && inheritedTarget && inheritedRef) {
+      updatedInherited = {
+        ...inheritedTarget,
+        hunterId: hunter.playerId,
+        updatedAtMs: nowMs,
+      };
+      tx.set(inheritedRef, updatedInherited);
+    } else if (plan.enteredFinale1v1 && target.targetId === hunter.playerId) {
+      // Unreachable when transitioning 3->2, kept defensive
+      updatedHunter.hunterId = inheritedTarget?.playerId ?? null;
+    }
+
+    // Special 3 -> 2 transition check:
+    // If remaining cycle is {hunter, inherited}, inherited.targetId is already hunter.playerId.
+    const nextTargetDoc = plan.gameEnded
+      ? null
+      : plan.hunterNewTargetId === inheritedTarget?.playerId
+        ? updatedInherited
+        : null;
+
+    // 4. Write sanitized public_events entry (never store raw hunterName while anonymized!)
+    const publicMsg = formatPublicEliminationMessage({
+      hunterName: hunter.displayName,
+      targetName: target.displayName,
+      sectorName: effectiveSectorName,
+      attributionMode: gameState.attributionMode,
+      gameEnded: plan.gameEnded,
+      postGameRevealUnlocked: gameState.postGameRevealUnlocked,
+    });
+
+    const publicEvent: PublicEventDoc = {
+      id: publicEventRef.id,
+      type: 'ELIMINATION',
+      message: publicMsg,
+      sectorId: effectiveSectorId,
+      sectorName: effectiveSectorName,
+      waveNumber,
+      attributionState: gameState.attributionMode,
+      revealEligible: true,
+      timestampMs: nowMs,
+    };
+    tx.set(publicEventRef, publicEvent);
+
+    // Optional phase change public event
+    if (plan.enteredFinale1v1) {
+      const finaleEvRef = db.collection('public_events').doc();
+      tx.set(finaleEvRef, {
+        id: finaleEvRef.id,
+        type: 'PHASE_CHANGE',
+        message: 'FINAL 1v1 SHOWDOWN — Only two operatives remain inside the loop.',
+        attributionState: gameState.attributionMode,
+        timestampMs: nowMs + 1,
+      } satisfies PublicEventDoc);
+    } else if (plan.gameEnded) {
+      const endEvRef = db.collection('public_events').doc();
+      tx.set(endEvRef, {
+        id: endEvRef.id,
+        type: 'GAME_OVER',
+        message: `ROUND CONCLUDED — Champion crowned: ${hunter.displayName}.`,
+        attributionState: 'FULL',
+        timestampMs: nowMs + 1,
+      } satisfies PublicEventDoc);
+    }
+
+    // 5. Recompute counts, leaderboard & winners inside same transaction
+    const nextPlayersList = allPlayers.map((p) => {
+      if (p.playerId === updatedHunter.playerId) return updatedHunter;
+      if (p.playerId === updatedTarget.playerId) return updatedTarget;
+      if (updatedInherited && p.playerId === updatedInherited.playerId) return updatedInherited;
+      return p;
+    });
+
+    const winners = computeWinners(nextPlayersList);
+    const leaderboard = buildLeaderboard(
+      nextPlayersList,
+      gameState.showLeaderboardNames,
+      10
+    );
+
+    const updatedGameState: Partial<GameStatePublic> = {
+      phase: plan.newPhase,
+      aliveCount: plan.newAliveCount,
+      totalEliminations: gameState.totalEliminations + 1,
+      leaderboard,
+      topHunterPlayerIds: winners.topHunterPlayerIds,
+      topHunterDisplayNames: winners.topHunterDisplayNames,
+      topHunterTags: winners.topHunterTags,
+      lastEventSectorId: effectiveSectorId,
+      lastEventAtMs: nowMs,
+      serverTimeMs: nowMs,
+      updatedAtMs: nowMs,
+      ...(plan.enteredFinale1v1 ? { phaseStartedAtMs: nowMs } : {}),
+      ...(plan.gameEnded
+        ? {
+            gameEndedAtMs: nowMs,
+            phaseStartedAtMs: nowMs,
+            phaseEndsAtMs: null,
+            winnerPlayerId: winners.winnerPlayerId,
+            winnerDisplayName: winners.winnerDisplayName,
+          }
+        : {}),
+    };
+    tx.set(gsRef, updatedGameState, { merge: true });
+
+    // Pulse sector timestamp for /display map ripple
+    if (effectiveSectorId) {
+      tx.set(
+        db.collection('sectors').doc(effectiveSectorId),
+        { lastEliminationAtMs: nowMs },
+        { merge: true }
+      );
+    }
+
+    // 6. Update players_private for hunter & target inside the exact same transaction
+    const mergedGs = { ...gameState, ...updatedGameState } as GameStatePublic;
+    if (updatedHunter.uid) {
+      writePrivatePlayerInTx(
+        tx,
+        composePlayerPrivateDoc({
+          player: updatedHunter,
+          target: nextTargetDoc,
+          hunterNameForReveal: null,
+          sectorMap,
+          gameState: mergedGs,
+          nowMs,
+        }),
+        updatedHunter.uid
+      );
+    }
+    if (updatedTarget.uid) {
+      writePrivatePlayerInTx(
+        tx,
+        composePlayerPrivateDoc({
+          player: updatedTarget,
+          target: null,
+          hunterNameForReveal: plan.gameEnded ? updatedHunter.displayName : null,
+          sectorMap,
+          gameState: mergedGs,
+          nowMs,
+        }),
+        updatedTarget.uid
+      );
+    }
+
+    // 7. Immutable audit log with full raw names & metadata
+    const auditRef = db.collection('audit_log').doc();
+    const auditDoc: AuditLogDoc = {
+      logId: auditRef.id,
+      action: 'ELIMINATION',
+      actorRole: params.actorRole,
+      actorId: params.actorId,
+      actorLabel: params.actorLabel,
+      subjectPlayerId: hunter.playerId,
+      targetPlayerId: target.playerId,
+      publicEventId: publicEventRef.id,
+      metadata: {
+        hunterName: hunter.displayName,
+        targetName: target.displayName,
+        inheritedTargetId: target.targetId,
+        method: eliminationMethod,
+        sectorId: effectiveSectorId,
+        sectorName: effectiveSectorName,
+        waveNumber,
+        gameEnded: plan.gameEnded,
+        enteredFinale1v1: plan.enteredFinale1v1,
+        note: params.note ?? null,
+      },
+      timestampMs: nowMs,
+    };
+    tx.set(auditRef, auditDoc);
+
+    const response: ExecuteAtomicTagResponse = {
+      ok: true,
+      eliminatedTargetName: target.displayName,
+      newTargetName: nextTargetDoc?.displayName ?? null,
+      hunterTagsCount: plan.hunterNewTagsCount,
+      newAliveCount: plan.newAliveCount,
+      gameEnded: plan.gameEnded,
+      enteredFinale1v1: plan.enteredFinale1v1,
+      publicEventId: publicEventRef.id,
+    };
+
+    if (params.idempotencyKey) {
+      tx.set(db.collection('rate_limits').doc(`idem_${params.idempotencyKey}`), {
+        ...response,
+        createdAtMs: nowMs,
+      });
+    }
+
+    return response;
+  });
+
+  return txResult;
+}
