@@ -82,26 +82,11 @@ export function TacticalRadarMap({
         attributionControl: true,
       });
 
-      const carto = L.tileLayer(
-        'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',
-        {
-          attribution: '&copy; OpenStreetMap &copy; CARTO',
-          subdomains: 'abcd',
-          maxZoom: 20,
-        }
-      );
-
-      let fallbackAdded = false;
-      carto.on('tileerror', () => {
-        if (fallbackAdded || !mapRef.current) return;
-        fallbackAdded = true;
-        L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-          attribution: '&copy; OpenStreetMap',
-          maxZoom: 19,
-          className: 'osm-dark-tiles',
-        }).addTo(mapRef.current);
-      });
-      carto.addTo(map);
+      L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        attribution: '&copy; OpenStreetMap contributors',
+        maxZoom: 19,
+        className: 'osm-dark-tiles',
+      }).addTo(map);
 
       const group = L.layerGroup().addTo(map);
       mapRef.current = map;

@@ -36,7 +36,7 @@ export interface CameraState {
 
 export class ReplayRenderer {
   private grainCanvas: HTMLCanvasElement | null = null;
-  private tileCache = new Map<string, HTMLImageElement | 'ERR'>();
+  private tileCache = new Map<string, HTMLImageElement | HTMLCanvasElement | 'ERR'>();
   private cam: CameraState | null = null;
 
   private ensureGrain(): HTMLCanvasElement | null {
@@ -66,19 +66,51 @@ export class ReplayRenderer {
     this.cam = null;
   }
 
-  private getTile(z: number, x: number, y: number): HTMLImageElement | null {
+  private getTile(z: number, x: number, y: number): HTMLImageElement | HTMLCanvasElement | null {
     const key = `${z}/${x}/${y}`;
     const existing = this.tileCache.get(key);
     if (existing === 'ERR') return null;
-    if (existing) return existing.complete ? existing : null;
     if (typeof Image === 'undefined') return null;
+    if (existing) {
+      if (existing instanceof HTMLCanvasElement) {
+        return existing;
+      }
+      return existing.complete && existing.naturalWidth > 0 ? existing : null;
+    }
 
     const img = new Image();
     img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      // Dark-invert OSM tile once via offscreen canvas (cross-browser incl. iOS Safari)
+      try {
+        const off = document.createElement('canvas');
+        off.width = img.naturalWidth || 256;
+        off.height = img.naturalHeight || 256;
+        const g = off.getContext('2d');
+        if (g) {
+          g.drawImage(img, 0, 0);
+          const pixels = g.getImageData(0, 0, off.width, off.height);
+          const d = pixels.data;
+          for (let i = 0; i < d.length; i += 4) {
+            const lum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+            const inv = (255 - lum) * 0.72;
+            d[i] = inv;
+            d[i + 1] = inv;
+            d[i + 2] = inv + 4;
+          }
+          g.putImageData(pixels, 0, 0);
+          this.tileCache.set(key, off);
+          return;
+        }
+      } catch {
+        // Fallback to raw image if tainted
+      }
+      this.tileCache.set(key, img);
+    };
     img.onerror = () => {
       this.tileCache.set(key, 'ERR');
     };
-    img.src = `https://a.basemaps.cartocdn.com/dark_all/${z}/${x}/${y}.png`;
+    img.src = `https://tile.openstreetmap.org/${z}/${x}/${y}.png`;
     this.tileCache.set(key, img);
     return null;
   }
@@ -200,7 +232,7 @@ export class ReplayRenderer {
     ctx.fillStyle = '#09090B';
     ctx.fillRect(0, 0, w, h);
 
-    // 2. Optional CartoDB Dark Matter background tiles (CORS-safe fallback to grid)
+    // 2. Free OpenStreetMap background tiles (dark-inverted offline; CORS-safe grid fallback)
     if (options.useMapTiles) {
       const z = 17;
       const n = Math.pow(2, z);
