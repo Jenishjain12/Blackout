@@ -97,16 +97,22 @@ body {
 }
 
 /* html5-qrcode scanner overrides for crisp obsidian framing */
+.blackout-qr-reader,
 #blackout-qr-reader {
   border: none !important;
   background: #09090b !important;
 }
+.blackout-qr-reader video,
 #blackout-qr-reader video {
   width: 100% !important;
   height: 100% !important;
   object-fit: cover !important;
 }
+.blackout-qr-reader img,
 #blackout-qr-reader__scan_region img {
+  display: none !important;
+}
+.blackout-qr-reader > div:last-child button {
   display: none !important;
 }
 #blackout-qr-reader__dashboard {

@@ -61,7 +61,6 @@ export function EliminationDrawer({
       setError(null);
       setSuccessMsg(null);
       setSelectedSectorId(currentSectorId || '');
-      setScannerKey((k) => k + 1);
     }
   }, [open, mode, currentSectorId]);
 

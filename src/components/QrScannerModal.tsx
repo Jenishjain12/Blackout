@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { Camera, Flashlight, FlashlightOff, Keyboard, RefreshCw } from 'lucide-react';
 import { cn } from '@/lib/cn';
 
@@ -12,10 +12,47 @@ interface QrScannerViewProps {
   className?: string;
 }
 
+interface ScannerInstance {
+  isScanning?: boolean;
+  stop: () => Promise<void>;
+  clear: () => void;
+}
+
+function safeStopAndClear(instance: ScannerInstance | null): void {
+  if (!instance) return;
+  try {
+    if (instance.isScanning) {
+      Promise.resolve(instance.stop())
+        .catch(() => undefined)
+        .finally(() => {
+          try {
+            instance.clear();
+          } catch {
+            // ignore DOM cleanup races
+          }
+        });
+    } else {
+      try {
+        instance.clear();
+      } catch {
+        // ignore DOM cleanup races
+      }
+    }
+  } catch {
+    // html5-qrcode throws synchronously when stop() is called while not running
+    try {
+      instance.clear();
+    } catch {
+      // ignore
+    }
+  }
+}
+
 /**
  * Mobile-resilient live camera QR scanner using `html5-qrcode`.
- * Gracefully catches NotAllowedError / NotFoundError / non-HTTPS contexts and
- * surfaces an immediate 1-line explanation + manual code fallback.
+ * Gracefully handles synchronous html5-qrcode stop() throws, rapid remounts,
+ * NotAllowedError / NotFoundError / non-HTTPS contexts, and always offers
+ * a clean fallback to manual 4-digit code entry.
  */
 export function QrScannerView({
   active,
@@ -24,17 +61,22 @@ export function QrScannerView({
   helperText = 'Align the QR code inside the frame brackets',
   className,
 }: QrScannerViewProps) {
-  const scannerRef = useRef<{
-    stop: () => Promise<void>;
-    clear: () => void;
-    applyVideoConstraints?: (constraints: MediaTrackConstraints) => Promise<void>;
-  } | null>(null);
+  const reactId = useId();
+  const containerId = `blackout-qr-${reactId.replace(/[^a-zA-Z0-9_-]/g, '')}`;
+
+  const scannerRef = useRef<ScannerInstance | null>(null);
+  const onScanRef = useRef(onScan);
   const lockedRef = useRef(false);
+
   const [status, setStatus] = useState<'INIT' | 'READY' | 'ERROR'>('INIT');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [torchOn, setTorchOn] = useState(false);
   const [supportsTorch, setSupportsTorch] = useState(false);
   const [retryCount, setRetryCount] = useState(0);
+
+  useEffect(() => {
+    onScanRef.current = onScan;
+  }, [onScan]);
 
   useEffect(() => {
     if (!active) return;
@@ -45,7 +87,6 @@ export function QrScannerView({
     setErrorMsg(null);
 
     const startScanner = async () => {
-      // Check secure context (Safari/Chrome block camera on plain HTTP except localhost)
       if (
         typeof window !== 'undefined' &&
         !window.isSecureContext &&
@@ -59,13 +100,24 @@ export function QrScannerView({
         return;
       }
 
+      // Ensure container node is mounted in DOM before initializing html5-qrcode
+      const hostEl = document.getElementById(containerId);
+      if (!hostEl) return;
+
       try {
         const { Html5Qrcode } = await import('html5-qrcode');
         if (cancelled) return;
 
-        const instance = new Html5Qrcode('blackout-qr-reader', {
+        const instance = new Html5Qrcode(containerId, {
           verbose: false,
-        });
+        }) as unknown as ScannerInstance & {
+          start: (
+            cameraIdOrConfig: MediaTrackConstraints,
+            configuration: { fps: number; qrbox: { width: number; height: number }; aspectRatio: number },
+            qrCodeSuccessCallback: (decodedText: string) => void,
+            qrCodeErrorCallback: (errorMessage: string) => void
+          ) => Promise<null>;
+        };
         scannerRef.current = instance;
 
         await instance.start(
@@ -81,7 +133,7 @@ export function QrScannerView({
             if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
               navigator.vibrate(40);
             }
-            onScan(decodedText);
+            onScanRef.current(decodedText);
           },
           () => {
             // Frame miss — normal while aiming camera
@@ -89,13 +141,13 @@ export function QrScannerView({
         );
 
         if (cancelled) {
-          await instance.stop().catch(() => undefined);
+          safeStopAndClear(instance);
+          if (scannerRef.current === instance) scannerRef.current = null;
           return;
         }
 
-        // Check if torch capability exists on rear camera track
         try {
-          const videoEl = document.querySelector('#blackout-qr-reader video') as HTMLVideoElement | null;
+          const videoEl = document.querySelector(`#${containerId} video`) as HTMLVideoElement | null;
           const track = (videoEl?.srcObject as MediaStream | null)?.getVideoTracks?.()[0];
           const caps = track?.getCapabilities?.() as { torch?: boolean } | undefined;
           setSupportsTorch(Boolean(caps?.torch));
@@ -106,6 +158,9 @@ export function QrScannerView({
         setStatus('READY');
       } catch (err) {
         if (cancelled) return;
+        safeStopAndClear(scannerRef.current);
+        scannerRef.current = null;
+
         const name = err instanceof Error ? err.name : '';
         const msg = err instanceof Error ? err.message : String(err);
         setStatus('ERROR');
@@ -125,30 +180,19 @@ export function QrScannerView({
       }
     };
 
-    startScanner();
+    void startScanner();
 
     return () => {
       cancelled = true;
       const current = scannerRef.current;
       scannerRef.current = null;
-      if (current) {
-        current
-          .stop()
-          .catch(() => undefined)
-          .finally(() => {
-            try {
-              current.clear();
-            } catch {
-              // ignore
-            }
-          });
-      }
+      safeStopAndClear(current);
     };
-  }, [active, onScan, retryCount]);
+  }, [active, containerId, retryCount]);
 
   const toggleTorch = async () => {
     try {
-      const videoEl = document.querySelector('#blackout-qr-reader video') as HTMLVideoElement | null;
+      const videoEl = document.querySelector(`#${containerId} video`) as HTMLVideoElement | null;
       const track = (videoEl?.srcObject as MediaStream | null)?.getVideoTracks?.()[0];
       if (!track) return;
       const next = !torchOn;
@@ -164,7 +208,7 @@ export function QrScannerView({
   return (
     <div className={cn('relative flex flex-col gap-3', className)}>
       <div className="relative aspect-square w-full overflow-hidden border border-hairline bg-obsidian">
-        <div id="blackout-qr-reader" className="h-full w-full" />
+        <div id={containerId} className="blackout-qr-reader h-full w-full" />
 
         {/* Hairline Leica-style corner reticle brackets */}
         {status === 'READY' && (
