@@ -29,7 +29,8 @@ export type EliminationMethod =
   | 'ADMIN_DQ'
   | 'ADMIN_FORFEIT_TAG'
   | 'RED_ZONE_ELIMINATION'
-  | 'SAFE_ZONE_VIOLATION';
+  | 'SAFE_ZONE_VIOLATION'
+  | 'YELLOW_ZONE_TIMEOUT';
 
 export type AnnouncementLevel = 'INFO' | 'WARNING' | 'CRITICAL';
 
@@ -84,7 +85,8 @@ export type AnomalyAlertType =
   | 'RED_ZONE_REPEAT_OFFENDER'
   | 'SAFE_ZONE_LOW_ACCURACY_REVIEW'
   | 'DUAL_FINALIST_ZONE_VIOLATION'
-  | 'DUPLICATE_COMPLIANCE_PHOTO';
+  | 'DUPLICATE_COMPLIANCE_PHOTO'
+  | 'YELLOW_ZONE_REPEAT_BAIT';
 
 export type AnomalyAlertStatus = 'OPEN' | 'REVIEWED_OK' | 'ACTION_TAKEN';
 
@@ -373,7 +375,27 @@ export interface GeoBbox {
   maxLng: number;
 }
 
-export type GeoZoneType = 'RED_ZONE' | 'PLAY_BOUNDARY' | 'SAFE_ZONE';
+export type GeoZoneType = 'RED_ZONE' | 'PLAY_BOUNDARY' | 'SAFE_ZONE' | 'YELLOW_ZONE';
+
+export type YellowTimerPolicy =
+  | 'RESUME_ON_QUICK_REENTRY'
+  | 'CUMULATIVE_MATCH_BANK'
+  | 'RESET_EACH_ENTRY';
+
+export interface YellowZoneState {
+  active: boolean;
+  sourceZoneId: string;
+  sourceZoneName: string;
+  sourceZoneType: GeoZoneType;
+  startedAtMs: number;
+  expiresAtMs: number;
+  durationSeconds: number;
+  frozenRemainingMs: number | null;
+  escapeBearingDeg: number | null;
+  escapeDistanceMeters: number | null;
+  escapeCardinal: string | null;
+  accuracyMeters: number;
+}
 
 export type GeoZoneEnforcementOverride =
   | 'DEFAULT'
@@ -393,6 +415,9 @@ export interface GeoZoneDoc {
   linkedSectorId: string | null;
   active: boolean;
   enforcementOverride: GeoZoneEnforcementOverride;
+  yellowBufferEnabled?: boolean;
+  yellowBufferMeters?: number | null;
+  yellowTimerSeconds?: number | null;
   isDemo?: boolean;
   updatedAtMs: number;
   updatedBy: string;
@@ -433,6 +458,15 @@ export interface GpsSettingsDoc {
   safeZoneLiveHitsRequired?: number;
   safeZoneRevealHitsRequired?: number;
   dualFinalistViolationMode?: DualFinalistViolationMode;
+  yellowZonesEnabled?: boolean;
+  defaultYellowBufferMeters?: number;
+  boundaryYellowBufferMeters?: number;
+  yellowTimerSeconds?: number;
+  yellowGraceSeconds?: number;
+  yellowMaxAccuracyMeters?: number;
+  yellowExitHysteresisMeters?: number;
+  yellowTimerPolicy?: YellowTimerPolicy;
+  yellowReentryCooldownSeconds?: number;
   hunterVisibilityMode: HunterVisibilityMode;
   targetFuzzMeters: number;
   waveRadarRefreshSeconds?: number;
@@ -461,6 +495,10 @@ export interface GpsPublicConfig {
   waveAlsoShowsAnonymousCrowd?: boolean;
   waveEndLastPinGraceSeconds?: number;
   safeZonePolicy?: SafeZonePolicy;
+  yellowZonesEnabled?: boolean;
+  defaultYellowBufferMeters?: number;
+  boundaryYellowBufferMeters?: number;
+  yellowTimerSeconds?: number;
 }
 
 export interface ActiveRevealSummary {
@@ -469,7 +507,9 @@ export interface ActiveRevealSummary {
   expiresAtMs: number;
   durationSeconds: number;
   restrictedCount: number;
+  redZoneEliminatedCount?: number;
   safeZoneEliminatedCount?: number;
+  yellowZoneTimeoutCount?: number;
   identityMode: RevealIdentityMode;
   triggeredBy: 'WAVE_CLOSE' | 'ADMIN_MANUAL';
   waveNumber?: number | null;
@@ -618,6 +658,11 @@ export interface PlayerAdminDoc {
   safeZoneExemptUntilMs?: number | null;
   safeZoneExemptReason?: string | null;
   safeZoneExemptGrantedBy?: string | null;
+  yellowZoneState?: YellowZoneState | null;
+  lastExitedYellowAtMs?: number | null;
+  lastYellowRemainingMs?: number | null;
+  yellowWarningsCount?: number;
+  yellowCumulativeMsUsed?: number;
   eliminationZoneId?: string | null;
   eliminationZoneName?: string | null;
   eliminationAccuracyMeters?: number | null;
@@ -720,6 +765,7 @@ export interface PlayerPrivateDoc {
   hasOpenComplianceReport?: boolean;
   isRestricted?: boolean;
   restriction?: PlayerRestrictionInfo | null;
+  yellowZoneState?: YellowZoneState | null;
   restrictionCount?: number;
   safeZoneExemptUntilMs?: number | null;
   safeZoneExemptReason?: string | null;

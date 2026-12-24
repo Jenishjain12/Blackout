@@ -39,6 +39,7 @@ import { RestrictedLockOverlay } from '@/components/RestrictedLockOverlay';
 import { StoryDossierModal } from '@/components/StoryDossierModal';
 import { ScreenEdgePulse } from '@/components/ScreenEdgePulse';
 import { SensoryControlSheet } from '@/components/SensoryControlSheet';
+import { YellowZoneEscapeBanner } from '@/components/YellowZoneEscapeBanner';
 import {
   useAuthUser,
   useOnlineStatus,
@@ -561,6 +562,11 @@ export default function PlayPage() {
           <WifiOff className="mr-1.5 inline h-3 w-3" />
           Reconnecting to live telemetry...
         </div>
+      )}
+
+      {/* Concentric Yellow Warning Zone Escape Countdown (visible on TARGET & RADAR!) */}
+      {player.status === 'ALIVE' && player.yellowZoneState?.active && (
+        <YellowZoneEscapeBanner yellowZone={player.yellowZoneState} nowMs={nowMs} />
       )}
 
       {/* Live Coordinator Announcement Banner */}

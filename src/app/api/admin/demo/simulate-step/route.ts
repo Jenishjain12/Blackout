@@ -10,6 +10,7 @@ import { generateRotatingWaveCode, planWaveClose } from '@/lib/game-engine';
 import { getLocationStore } from '@/lib/location-store';
 import { triggerGlobalRevealAndSweep } from '@/lib/gps-service';
 import { eliminateForSafeZone } from '@/lib/safe-zone-service';
+import { eliminateForRedZone } from '@/lib/gps-service';
 import {
   addPublicEvent,
   gameStateRef,
@@ -78,6 +79,65 @@ export async function POST(req: Request) {
   }
 
   try {
+    if (step === 'STEP_YELLOW_ZONE') {
+      const target = alive[0];
+      const yState = {
+        active: true,
+        sourceZoneId: 'demo-yellow-buffer',
+        sourceZoneName: 'Demo Outer Warning Zone',
+        sourceZoneType: 'RED_ZONE' as const,
+        startedAtMs: nowMs,
+        expiresAtMs: nowMs + 20_000,
+        durationSeconds: 20,
+        frozenRemainingMs: null,
+        escapeBearingDeg: 45,
+        escapeDistanceMeters: 9,
+        escapeCardinal: 'NE',
+        accuracyMeters: 10,
+      };
+      const batch = db.batch();
+      batch.set(
+        db.collection('players_admin').doc(target.playerId),
+        {
+          yellowZoneState: yState,
+          yellowWarningsCount: (target.yellowWarningsCount ?? 0) + 1,
+          updatedAtMs: nowMs,
+        },
+        { merge: true }
+      );
+      if (target.uid) {
+        batch.set(
+          db.collection('players_private').doc(target.uid),
+          { yellowZoneState: yState, updatedAtMs: nowMs },
+          { merge: true }
+        );
+      }
+      await batch.commit();
+      return NextResponse.json({
+        ok: true,
+        step: 'STEP_YELLOW_ZONE',
+        message: `${target.displayName} stepped into Yellow Zone (20s countdown live!).`,
+      });
+    }
+
+    if (step === 'CROSS_RED_ZONE') {
+      const target = alive[0];
+      await eliminateForRedZone({
+        playerId: target.playerId,
+        zoneName: 'Demo Restricted Red Zone',
+        triggerSource: 'LIVE_PING',
+        actorRole: 'ADMIN',
+        actorId: auth.user.uid,
+        actorLabel: auth.user.email || 'Admin Demo',
+        nowMs,
+      });
+      return NextResponse.json({
+        ok: true,
+        step: 'CROSS_RED_ZONE',
+        message: `${target.displayName} crossed straight into inner Red Zone — immediately eliminated!`,
+      });
+    }
+
     if (step === 'MANHUNT_WAVE_30S') {
       const wavesSnap = await db.collection('waves').orderBy('waveNumber', 'desc').limit(1).get();
       const waveNumber = wavesSnap.empty

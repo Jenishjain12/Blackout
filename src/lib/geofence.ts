@@ -1,6 +1,11 @@
 import crypto from 'node:crypto';
-import type { GeoBbox, GeoPoint, GeoZoneDoc } from '@/types/game';
+import type { GeoBbox, GeoPoint, GeoZoneDoc, SafeZonePolicy } from '@/types/game';
 import { GPS_SAFE_HYSTERESIS_METERS } from '@/lib/constants';
+export {
+  buildOuterBufferPolygon,
+  buildInnerWarningStripRing,
+  polygonCentroid,
+} from '@/lib/geo-math';
 
 // ==============================================================================
 // BLACKOUT // PURE GEOSPATIAL, GEOFENCE & ANTI-SPOOF ENGINE
@@ -481,5 +486,423 @@ export function evaluateSafeZoneViolations(input: {
     insideAnySafeZone,
     lowAccuracyZoneHit,
     enforcedHits,
+  };
+}
+
+// ==============================================================================
+// CONCENTRIC TWO-TIER ZONE ENGINE (OUTER YELLOW WARNING -> INNER ELIMINATION)
+// Exact distance-to-edge math (zero corner miter spikes on concave polygons!).
+// ==============================================================================
+
+/**
+ * Exact shortest distance in meters from `point` to polygon boundary (0 if inside).
+ */
+export function distancePointToPolygonMeters(point: GeoPoint, polygon: GeoPoint[]): number {
+  if (polygon.length < 3) return Infinity;
+  if (isPointInPolygon(point, polygon)) return 0;
+  return minDistanceToPolygonEdgeMeters(point, polygon).distanceMeters;
+}
+
+/**
+ * Computes compass escape direction & distance AWAY from inner restricted cores
+ * (never points the player straight through a Red/Safe Zone to escape!).
+ */
+export function nearestExitDirectionFromZone(input: {
+  point: GeoPoint;
+  sourceZone: GeoZoneDoc;
+  bufferMeters: number;
+}): { escapeBearingDeg: number; escapeDistanceMeters: number; escapeCardinal: string } {
+  const { point, sourceZone, bufferMeters } = input;
+  const edge = minDistanceToPolygonEdgeMeters(point, sourceZone.polygon);
+
+  if (sourceZone.type === 'PLAY_BOUNDARY') {
+    // Walk inward from boundary toward polygon centroid
+    let sumLat = 0;
+    let sumLng = 0;
+    for (const p of sourceZone.polygon) {
+      sumLat += p.lat;
+      sumLng += p.lng;
+    }
+    const centroid = {
+      lat: sumLat / sourceZone.polygon.length,
+      lng: sumLng / sourceZone.polygon.length,
+    };
+    const deg = Math.round(bearingDegrees(point, centroid));
+    const need = Math.max(1, Math.round(Math.max(0, bufferMeters - edge.distanceMeters) + 2));
+    return {
+      escapeBearingDeg: deg,
+      escapeDistanceMeters: need,
+      escapeCardinal: cardinalDirection(deg),
+    };
+  }
+
+  if (sourceZone.type === 'YELLOW_ZONE') {
+    // Custom standalone yellow zone: head straight out via nearest edge
+    const deg = Math.round(bearingDegrees(point, edge.closestPoint));
+    return {
+      escapeBearingDeg: deg,
+      escapeDistanceMeters: Math.max(1, Math.round(edge.distanceMeters + 3)),
+      escapeCardinal: cardinalDirection(deg),
+    };
+  }
+
+  // Outer auto-buffer around RED_ZONE or SAFE_ZONE: move directly AWAY from closest inner edge point
+  const awayFromCore = (bearingDegrees(edge.closestPoint, point) + 360) % 360;
+  const deg = Math.round(awayFromCore);
+  const need = Math.max(1, Math.round(Math.max(0, bufferMeters - edge.distanceMeters) + 3));
+  return {
+    escapeBearingDeg: deg,
+    escapeDistanceMeters: need,
+    escapeCardinal: cardinalDirection(deg),
+  };
+}
+
+export type ConcentricZoneResult =
+  | { status: 'LOW_ACCURACY' }
+  | {
+      status: 'INNER_BREACH';
+      zoneType: 'RED_ZONE' | 'SAFE_ZONE' | 'PLAY_BOUNDARY';
+      zoneId: string;
+      zoneName: string;
+      effectiveEnforcement: 'ELIMINATE_AND_BRIDGE' | 'LOCK_UNTIL_RELEASE' | 'ELIMINATE_IMMEDIATELY';
+    }
+  | {
+      status: 'YELLOW_BUFFER';
+      sourceZoneId: string;
+      sourceZoneName: string;
+      sourceZoneType: GeoZoneDoc['type'];
+      isCustomYellow: boolean;
+      timerSecondsOverride: number | null;
+      distanceToInnerMeters: number;
+      escapeBearingDeg: number;
+      escapeDistanceMeters: number;
+      escapeCardinal: string;
+    }
+  | {
+      status: 'CLEAR';
+      insideNonTagZone: boolean;
+      /** True only when strictly outside every active Yellow buffer by >= hysteresisMeters */
+      clearPastYellowHysteresis: boolean;
+    };
+
+export function evaluateConcentricZones(input: {
+  point: GeoPoint;
+  accuracyMeters: number;
+  zones: GeoZoneDoc[];
+  lockedSectorIds?: ReadonlySet<string>;
+  exemptFromSafeZones?: boolean;
+  settings: {
+    yellowZonesEnabled?: boolean;
+    defaultYellowBufferMeters?: number;
+    boundaryYellowBufferMeters?: number;
+    yellowMaxAccuracyMeters?: number;
+    yellowExitHysteresisMeters?: number;
+    redZoneEdgeBufferMeters?: number;
+    redZoneEnforcementMode?: 'LOCK_UNTIL_RELEASE' | 'ELIMINATE_AND_BRIDGE';
+    safeZonePolicy?: SafeZonePolicy;
+    safeZoneMaxAccuracyMeters?: number;
+    safeZoneEdgeBufferMeters?: number;
+  };
+}): ConcentricZoneResult {
+  const {
+    point,
+    accuracyMeters,
+    zones,
+    lockedSectorIds = new Set(),
+    exemptFromSafeZones = false,
+    settings,
+  } = input;
+
+  const yellowMaxAcc = settings.yellowMaxAccuracyMeters ?? 28;
+  const redEdgeBuf = settings.redZoneEdgeBufferMeters ?? 0;
+  const szMaxAcc = settings.safeZoneMaxAccuracyMeters ?? 25;
+  const szEdgeBuf = settings.safeZoneEdgeBufferMeters ?? 3;
+  const globalRedMode = settings.redZoneEnforcementMode ?? 'ELIMINATE_AND_BRIDGE';
+  const globalSafePolicy = settings.safeZonePolicy ?? 'ELIMINATE_IMMEDIATELY';
+  const yellowEnabled = settings.yellowZonesEnabled !== false;
+  const defaultBufM = settings.defaultYellowBufferMeters ?? 12;
+  const boundaryBufM = settings.boundaryYellowBufferMeters ?? 10;
+  const hysteresisM = settings.yellowExitHysteresisMeters ?? 3;
+
+  if (!Number.isFinite(accuracyMeters) || accuracyMeters <= 0 || accuracyMeters > yellowMaxAcc) {
+    return { status: 'LOW_ACCURACY' };
+  }
+
+  let insideNonTagZone = false;
+  let yellowHit: Extract<ConcentricZoneResult, { status: 'YELLOW_BUFFER' }> | null = null;
+  let minYellowClearance = Infinity;
+
+  // PASS 1: Strict Inner Core Checks (Priority 1 — ALWAYS WINS over Yellow!)
+  for (const z of zones) {
+    if (!z.polygon || z.polygon.length < 3) continue;
+    const isLinkedLocked = Boolean(z.linkedSectorId && lockedSectorIds.has(z.linkedSectorId));
+    const effectiveRed = (z.active && z.type === 'RED_ZONE') || isLinkedLocked;
+
+    if (effectiveRed) {
+      const inside = isPointInPolygon(point, z.polygon);
+      if (inside) {
+        const edgeDist = minDistanceToPolygonEdgeMeters(point, z.polygon).distanceMeters;
+        if (edgeDist >= redEdgeBuf) {
+          const eff: 'ELIMINATE_AND_BRIDGE' | 'LOCK_UNTIL_RELEASE' =
+            z.enforcementOverride === 'LOCK_UNTIL_RELEASE'
+              ? 'LOCK_UNTIL_RELEASE'
+              : z.enforcementOverride === 'ELIMINATE_AND_BRIDGE' ||
+                  z.enforcementOverride === 'ELIMINATE_IMMEDIATELY'
+                ? 'ELIMINATE_AND_BRIDGE'
+                : globalRedMode;
+          return {
+            status: 'INNER_BREACH',
+            zoneType: 'RED_ZONE',
+            zoneId: z.id,
+            zoneName: z.name,
+            effectiveEnforcement: eff,
+          };
+        }
+      }
+      continue;
+    }
+
+    if (!z.active) continue;
+
+    if (z.type === 'PLAY_BOUNDARY') {
+      const inside = isPointInPolygon(point, z.polygon);
+      if (!inside) {
+        const edgeDist = minDistanceToPolygonEdgeMeters(point, z.polygon).distanceMeters;
+        if (edgeDist >= redEdgeBuf) {
+          const eff: 'ELIMINATE_AND_BRIDGE' | 'LOCK_UNTIL_RELEASE' =
+            z.enforcementOverride === 'LOCK_UNTIL_RELEASE'
+              ? 'LOCK_UNTIL_RELEASE'
+              : globalRedMode;
+          return {
+            status: 'INNER_BREACH',
+            zoneType: 'PLAY_BOUNDARY',
+            zoneId: z.id,
+            zoneName: `Outside ${z.name}`,
+            effectiveEnforcement: eff,
+          };
+        }
+      }
+      continue;
+    }
+
+    if (z.type === 'SAFE_ZONE') {
+      const inside = isPointInPolygon(point, z.polygon);
+      if (!inside) continue;
+
+      const effSafe: SafeZonePolicy =
+        z.enforcementOverride === 'NON_TAG_ONLY'
+          ? 'NON_TAG_ONLY'
+          : z.enforcementOverride === 'LOCK_UNTIL_RELEASE'
+            ? 'LOCK_UNTIL_RELEASE'
+            : z.enforcementOverride === 'ELIMINATE_IMMEDIATELY' ||
+                z.enforcementOverride === 'ELIMINATE_AND_BRIDGE'
+              ? 'ELIMINATE_IMMEDIATELY'
+              : globalSafePolicy;
+
+      if (effSafe === 'NON_TAG_ONLY') {
+        insideNonTagZone = true;
+        continue;
+      }
+
+      if (exemptFromSafeZones) {
+        insideNonTagZone = true;
+        continue;
+      }
+
+      if (accuracyMeters <= szMaxAcc) {
+        const edgeDist = minDistanceToPolygonEdgeMeters(point, z.polygon).distanceMeters;
+        if (edgeDist >= szEdgeBuf) {
+          return {
+            status: 'INNER_BREACH',
+            zoneType: 'SAFE_ZONE',
+            zoneId: z.id,
+            zoneName: z.name,
+            effectiveEnforcement:
+              effSafe === 'LOCK_UNTIL_RELEASE'
+                ? 'LOCK_UNTIL_RELEASE'
+                : 'ELIMINATE_IMMEDIATELY',
+          };
+        }
+      }
+    }
+  }
+
+  // PASS 2: Outer YELLOW_ZONE Buffers (Priority 2)
+  if (yellowEnabled) {
+    for (const z of zones) {
+      if (!z.polygon || z.polygon.length < 3) continue;
+      const isLinkedLocked = Boolean(z.linkedSectorId && lockedSectorIds.has(z.linkedSectorId));
+      const effectiveRed = (z.active && z.type === 'RED_ZONE') || isLinkedLocked;
+
+      if (!effectiveRed && !z.active) continue;
+
+      // Custom standalone drawn YELLOW_ZONE polygon
+      if (z.active && z.type === 'YELLOW_ZONE') {
+        const dist = distancePointToPolygonMeters(point, z.polygon);
+        if (dist === 0) {
+          const exit = nearestExitDirectionFromZone({ point, sourceZone: z, bufferMeters: 0 });
+          if (!yellowHit) {
+            yellowHit = {
+              status: 'YELLOW_BUFFER',
+              sourceZoneId: z.id,
+              sourceZoneName: z.name,
+              sourceZoneType: 'YELLOW_ZONE',
+              isCustomYellow: true,
+              timerSecondsOverride: z.yellowTimerSeconds ?? null,
+              distanceToInnerMeters: 0,
+              ...exit,
+            };
+          }
+          minYellowClearance = 0;
+        } else {
+          minYellowClearance = Math.min(minYellowClearance, dist);
+        }
+        continue;
+      }
+
+      // Skip zones where yellow buffer explicitly disabled
+      if (z.yellowBufferEnabled === false) continue;
+
+      // Skip NON_TAG_ONLY or exempted SAFE_ZONEs
+      if (z.type === 'SAFE_ZONE' && !effectiveRed) {
+        const effSafe: SafeZonePolicy =
+          z.enforcementOverride === 'NON_TAG_ONLY'
+            ? 'NON_TAG_ONLY'
+            : z.enforcementOverride === 'LOCK_UNTIL_RELEASE'
+              ? 'LOCK_UNTIL_RELEASE'
+              : z.enforcementOverride === 'ELIMINATE_IMMEDIATELY' ||
+                  z.enforcementOverride === 'ELIMINATE_AND_BRIDGE'
+                ? 'ELIMINATE_IMMEDIATELY'
+                : globalSafePolicy;
+        if (effSafe === 'NON_TAG_ONLY' || exemptFromSafeZones) continue;
+      }
+
+      if (z.type === 'PLAY_BOUNDARY' && z.active) {
+        const bufM = z.yellowBufferMeters ?? boundaryBufM;
+        if (bufM <= 0) continue;
+        const edgeDist = minDistanceToPolygonEdgeMeters(point, z.polygon).distanceMeters;
+        if (isPointInPolygon(point, z.polygon)) {
+          if (edgeDist <= bufM) {
+            const exit = nearestExitDirectionFromZone({ point, sourceZone: z, bufferMeters: bufM });
+            if (!yellowHit || edgeDist < yellowHit.distanceToInnerMeters) {
+              yellowHit = {
+                status: 'YELLOW_BUFFER',
+                sourceZoneId: z.id,
+                sourceZoneName: `Approaching ${z.name} edge`,
+                sourceZoneType: 'PLAY_BOUNDARY',
+                isCustomYellow: false,
+                timerSecondsOverride: z.yellowTimerSeconds ?? null,
+                distanceToInnerMeters: Math.round(edgeDist * 10) / 10,
+                ...exit,
+              };
+            }
+            minYellowClearance = 0;
+          } else {
+            minYellowClearance = Math.min(minYellowClearance, edgeDist - bufM);
+          }
+        }
+        continue;
+      }
+
+      if (effectiveRed || (z.active && z.type === 'SAFE_ZONE')) {
+        const bufM = z.yellowBufferMeters ?? defaultBufM;
+        if (bufM <= 0) continue;
+        const dist = distancePointToPolygonMeters(point, z.polygon);
+        if (dist > 0 && dist <= bufM) {
+          const exit = nearestExitDirectionFromZone({ point, sourceZone: z, bufferMeters: bufM });
+          if (!yellowHit || dist < yellowHit.distanceToInnerMeters) {
+            yellowHit = {
+              status: 'YELLOW_BUFFER',
+              sourceZoneId: z.id,
+              sourceZoneName: z.name,
+              sourceZoneType: effectiveRed ? 'RED_ZONE' : 'SAFE_ZONE',
+              isCustomYellow: false,
+              timerSecondsOverride: z.yellowTimerSeconds ?? null,
+              distanceToInnerMeters: Math.round(dist * 10) / 10,
+              ...exit,
+            };
+          }
+          minYellowClearance = 0;
+        } else if (dist > bufM) {
+          minYellowClearance = Math.min(minYellowClearance, dist - bufM);
+        }
+      }
+    }
+  }
+
+  if (yellowHit) return yellowHit;
+
+  return {
+    status: 'CLEAR',
+    insideNonTagZone,
+    clearPastYellowHysteresis: minYellowClearance >= hysteresisM,
+  };
+}
+
+/**
+ * Pure state transition for Yellow Zone timer (handles first entry, overlapping
+ * zones preserving earlier expiry, anti-edge-dance quick re-entry resume, and
+ * cumulative match bank policy!).
+ */
+export function computeNextYellowTimer(input: {
+  existing: {
+    active: boolean;
+    startedAtMs: number;
+    expiresAtMs: number;
+    durationSeconds: number;
+  } | null | undefined;
+  lastExitedYellowAtMs?: number | null;
+  lastYellowRemainingMs?: number | null;
+  yellowCumulativeMsUsed?: number;
+  baseDurationSeconds: number;
+  policy: 'RESUME_ON_QUICK_REENTRY' | 'CUMULATIVE_MATCH_BANK' | 'RESET_EACH_ENTRY';
+  reentryCooldownSeconds: number;
+  nowMs: number;
+}): { startedAtMs: number; expiresAtMs: number; durationSeconds: number; isNewEntry: boolean } {
+  const { existing, nowMs, baseDurationSeconds, policy, reentryCooldownSeconds } = input;
+  const fullMs = Math.max(10, baseDurationSeconds) * 1000;
+
+  // Already active in a Yellow Zone -> preserve EARLIER expiry (never extend on overlap!)
+  if (existing?.active) {
+    return {
+      startedAtMs: existing.startedAtMs,
+      expiresAtMs: existing.expiresAtMs,
+      durationSeconds: existing.durationSeconds,
+      isNewEntry: false,
+    };
+  }
+
+  if (policy === 'CUMULATIVE_MATCH_BANK') {
+    const used = Math.max(0, input.yellowCumulativeMsUsed ?? 0);
+    const rem = Math.max(1000, fullMs - used);
+    return {
+      startedAtMs: nowMs,
+      expiresAtMs: nowMs + rem,
+      durationSeconds: Math.round(rem / 1000),
+      isNewEntry: true,
+    };
+  }
+
+  if (
+    policy === 'RESUME_ON_QUICK_REENTRY' &&
+    typeof input.lastExitedYellowAtMs === 'number' &&
+    typeof input.lastYellowRemainingMs === 'number' &&
+    input.lastYellowRemainingMs > 0 &&
+    nowMs - input.lastExitedYellowAtMs <= reentryCooldownSeconds * 1000
+  ) {
+    const rem = Math.max(1000, Math.min(fullMs, input.lastYellowRemainingMs));
+    return {
+      startedAtMs: nowMs,
+      expiresAtMs: nowMs + rem,
+      durationSeconds: Math.round(rem / 1000),
+      isNewEntry: true,
+    };
+  }
+
+  return {
+    startedAtMs: nowMs,
+    expiresAtMs: nowMs + fullMs,
+    durationSeconds: baseDurationSeconds,
+    isNewEntry: true,
   };
 }

@@ -25,6 +25,7 @@ import type {
   PlayerRestrictionInfo,
   PlayerStatus,
   SectorDoc,
+  YellowZoneState,
 } from '@/types/game';
 
 interface AdminLocationItem {
@@ -38,6 +39,7 @@ interface AdminLocationItem {
   isRestricted: boolean;
   restriction: PlayerRestrictionInfo | null;
   restrictionCount: number;
+  yellowZoneState?: YellowZoneState | null;
   safeZoneExemptUntilMs?: number | null;
   safeZoneExemptReason?: string | null;
   eliminationMethod?: string | null;
@@ -79,7 +81,7 @@ export function LiveRadarAdmin({
   const [zones, setZones] = useState<GeoZoneDoc[]>([]);
   const [players, setPlayers] = useState<AdminLocationItem[]>([]);
   const [activeReveal, setActiveReveal] = useState<ActiveRevealSummary | null>(null);
-  const [filter, setFilter] = useState<'ALL' | 'ALIVE' | 'RESTRICTED' | 'ALERTS' | 'ELIMINATED'>('ALIVE');
+  const [filter, setFilter] = useState<'ALL' | 'ALIVE' | 'YELLOW' | 'RESTRICTED' | 'ALERTS' | 'ELIMINATED'>('ALIVE');
   const [showHuntLines, setShowHuntLines] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -234,6 +236,7 @@ export function LiveRadarAdmin({
   const filtered = useMemo(() => {
     return players.filter((p) => {
       if (filter === 'ALIVE') return p.status === 'ALIVE';
+      if (filter === 'YELLOW') return Boolean(p.yellowZoneState?.active && p.status === 'ALIVE');
       if (filter === 'RESTRICTED') return p.isRestricted;
       if (filter === 'ALERTS') return p.hasOpenAlert || p.location?.gpsStatus === 'LOW_ACCURACY';
       if (filter === 'ELIMINATED') return p.status === 'ELIMINATED' || p.status === 'DISQUALIFIED';
@@ -249,13 +252,16 @@ export function LiveRadarAdmin({
       .filter((p) => p.location !== null)
       .map((p) => {
         const loc = p.location!;
+        const inYellow = Boolean(p.yellowZoneState?.active && p.status === 'ALIVE');
         const color = p.isRestricted
           ? '#EF4444'
-          : p.status === 'ELIMINATED' || p.status === 'DISQUALIFIED'
-            ? '#71717A'
-            : loc.isStale || loc.gpsStatus === 'LOW_ACCURACY' || p.hasOpenAlert
-              ? '#D97706'
-              : '#F4F4F5';
+          : inYellow
+            ? '#F59E0B'
+            : p.status === 'ELIMINATED' || p.status === 'DISQUALIFIED'
+              ? '#71717A'
+              : loc.isStale || loc.gpsStatus === 'LOW_ACCURACY' || p.hasOpenAlert
+                ? '#D97706'
+                : '#F4F4F5';
         return {
           id: p.playerId,
           lat: loc.lat,
@@ -290,6 +296,25 @@ export function LiveRadarAdmin({
 
   const center = settings?.campusCenter ?? { lat: 26.82, lng: 75.86, defaultZoom: 17, isCalibrated: false };
   const restrictedCount = players.filter((p) => p.isRestricted && p.status === 'ALIVE').length;
+  const yellowCount = players.filter((p) => Boolean(p.yellowZoneState?.active && p.status === 'ALIVE')).length;
+
+  const handleSweepYellow = async () => {
+    setBusy(true);
+    try {
+      const res = await apiFetch<{ ok: true; message: string }>(
+        '/api/admin/gps/sweep-yellow',
+        { method: 'POST', requireAuth: true }
+      );
+      onToast(res.message, 'ok');
+      void loadLocations();
+      onRefreshOverview();
+    } catch (err) {
+      const e = err as ApiFetchError;
+      onToast(e.message || 'Sweep failed.', 'err');
+    } finally {
+      setBusy(false);
+    }
+  };
 
   return (
     <div className="flex flex-col gap-4">
@@ -300,7 +325,7 @@ export function LiveRadarAdmin({
 
       <div className="flex flex-wrap items-center justify-between gap-3 border border-hairline bg-graphite p-4">
         <div className="flex flex-wrap items-center gap-2">
-          {(['ALIVE', 'RESTRICTED', 'ALERTS', 'ELIMINATED', 'ALL'] as const).map((f) => (
+          {(['ALIVE', 'YELLOW', 'RESTRICTED', 'ALERTS', 'ELIMINATED', 'ALL'] as const).map((f) => (
             <button
               key={f}
               type="button"
@@ -309,16 +334,26 @@ export function LiveRadarAdmin({
                 'border px-3 py-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider',
                 filter === f
                   ? 'border-ink bg-ink text-obsidian'
-                  : 'border-hairline bg-carbon text-titanium hover:text-ink'
+                  : f === 'YELLOW' && yellowCount > 0
+                    ? 'border-amber-signal bg-amber-signal/15 text-amber-bright'
+                    : 'border-hairline bg-carbon text-titanium hover:text-ink'
               )}
             >
-              {f}
+              {f === 'YELLOW' ? `IN YELLOW (${yellowCount})` : f}
               {f === 'RESTRICTED' && restrictedCount > 0 ? ` (${restrictedCount})` : ''}
             </button>
           ))}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void handleSweepYellow()}
+            className="touch-target inline-flex items-center gap-1.5 border border-amber-signal/60 bg-amber-signal/10 px-3 py-2 font-mono text-[10px] font-semibold uppercase tracking-wider text-amber-bright hover:bg-amber-signal hover:text-obsidian disabled:opacity-40"
+          >
+            Sweep Expired Yellow
+          </button>
           <button
             type="button"
             onClick={() => setShowHuntLines((v) => !v)}

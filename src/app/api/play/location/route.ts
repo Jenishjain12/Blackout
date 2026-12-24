@@ -7,12 +7,17 @@ import { checkFirestoreRateLimit, rateLimit429Response } from '@/lib/rate-limit'
 import { playLocationSchema } from '@/lib/validation';
 import { GPS_PRESET_CONFIG, TAG_ALLOWED_PHASES } from '@/lib/constants';
 import {
+  computeNextYellowTimer,
+  evaluateConcentricZones,
   evaluatePlayerZones,
   evaluateSafeZoneViolations,
   evaluateTeleportSpoof,
   haversineMeters,
   isValidCoordinate,
 } from '@/lib/geofence';
+import {
+  eliminateForYellowTimeout,
+} from '@/lib/yellow-zone-service';
 import { computeValidatedDistanceDelta } from '@/lib/awards';
 import {
   appendAndCapTrail,
@@ -104,12 +109,13 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  // Rate limit: max 1 write per 5s per UID (quota-safe against scripted spam)
+  // Adaptive rate limit: allow 1 upload / 2.5s during active Yellow escape, 5s otherwise
+  const isYellowActive = Boolean(player.yellowZoneState?.active);
   const limitRes = await checkFirestoreRateLimit({
     routeKey: 'play_location_uid',
     identity: auth.user.uid,
     limit: 1,
-    windowMs: 5_000,
+    windowMs: isYellowActive ? 2_500 : 5_000,
     nowMs,
   });
   if (!limitRes.allowed) {
@@ -387,6 +393,187 @@ export async function POST(req: NextRequest) {
 
     let isRestrictedNow = Boolean(player.isRestricted);
     let restrictionNow = player.restriction ?? null;
+    let yellowZoneNow = player.yellowZoneState ?? null;
+    let exitedYellow = false;
+
+    // Evaluate concentric outer YELLOW_ZONE warning buffer & inner core priority
+    if (enforcePhase && settings.yellowZonesEnabled !== false) {
+      const graceMs = Math.max(0, settings.yellowGraceSeconds ?? 3) * 1000;
+
+      // If existing Yellow timer ALREADY expired (e.g., player toggled Airplane Mode and reconnected!)
+      if (
+        yellowZoneNow?.active &&
+        !yellowZoneNow.frozenRemainingMs &&
+        nowMs >= yellowZoneNow.expiresAtMs + graceMs
+      ) {
+        await eliminateForYellowTimeout({
+          playerId: player.playerId,
+          zoneId: yellowZoneNow.sourceZoneId,
+          zoneName: yellowZoneNow.sourceZoneName,
+          accuracyMeters: Math.round(accuracyMeters),
+          triggerSource: 'LIVE_PING',
+          actorRole: 'SYSTEM',
+          actorId: auth.user.uid,
+          actorLabel: 'Yellow Zone Engine',
+          nowMs,
+        });
+        return NextResponse.json({
+          ok: true,
+          gpsStatus: 'OK',
+          eliminated: true,
+          eliminationReason: 'YELLOW_ZONE_TIMEOUT',
+          zoneName: yellowZoneNow.sourceZoneName,
+          accuracyMeters: Math.round(accuracyMeters),
+          nextUploadAfterSeconds: preset.uploadIntervalSec,
+          serverNowMs: nowMs,
+        });
+      }
+
+      const concentric = evaluateConcentricZones({
+        point: { lat, lng },
+        accuracyMeters,
+        zones,
+        lockedSectorIds,
+        exemptFromSafeZones: isExempt,
+        settings,
+      });
+
+      if (concentric.status === 'INNER_BREACH') {
+        // Inner core ALWAYS wins over an active Yellow timer!
+        if (concentric.effectiveEnforcement === 'ELIMINATE_AND_BRIDGE' || concentric.effectiveEnforcement === 'ELIMINATE_IMMEDIATELY') {
+          if (concentric.zoneType === 'SAFE_ZONE') {
+            await eliminateForSafeZone({
+              playerId: player.playerId,
+              zoneId: concentric.zoneId,
+              zoneName: concentric.zoneName,
+              lat,
+              lng,
+              accuracyMeters: Math.round(accuracyMeters),
+              triggerSource: 'LIVE_PING',
+              actorRole: 'SYSTEM',
+              actorId: auth.user.uid,
+              actorLabel: 'Safe Zone Engine',
+              nowMs,
+            });
+          } else {
+            await eliminateForRedZone({
+              playerId: player.playerId,
+              zoneName: concentric.zoneName,
+              triggerSource: 'LIVE_PING',
+              actorRole: 'SYSTEM',
+              actorId: auth.user.uid,
+              actorLabel: 'Red Zone Engine',
+              nowMs,
+            });
+          }
+          return NextResponse.json({
+            ok: true,
+            gpsStatus: 'OK',
+            eliminated: true,
+            eliminationReason:
+              concentric.zoneType === 'SAFE_ZONE'
+                ? 'SAFE_ZONE_VIOLATION'
+                : 'RED_ZONE_ELIMINATION',
+            zoneName: concentric.zoneName,
+            accuracyMeters: Math.round(accuracyMeters),
+            nextUploadAfterSeconds: preset.uploadIntervalSec,
+            serverNowMs: nowMs,
+          });
+        }
+      } else if (concentric.status === 'YELLOW_BUFFER') {
+        const baseDur =
+          concentric.timerSecondsOverride ?? settings.yellowTimerSeconds ?? 20;
+        const timerPlan = computeNextYellowTimer({
+          existing: yellowZoneNow,
+          lastExitedYellowAtMs: player.lastExitedYellowAtMs,
+          lastYellowRemainingMs: player.lastYellowRemainingMs,
+          yellowCumulativeMsUsed: player.yellowCumulativeMsUsed,
+          baseDurationSeconds: baseDur,
+          policy: settings.yellowTimerPolicy ?? 'RESUME_ON_QUICK_REENTRY',
+          reentryCooldownSeconds: settings.yellowReentryCooldownSeconds ?? 15,
+          nowMs,
+        });
+
+        yellowZoneNow = {
+          active: true,
+          sourceZoneId: concentric.sourceZoneId,
+          sourceZoneName: concentric.sourceZoneName,
+          sourceZoneType: concentric.sourceZoneType,
+          startedAtMs: timerPlan.startedAtMs,
+          expiresAtMs: timerPlan.expiresAtMs,
+          durationSeconds: timerPlan.durationSeconds,
+          frozenRemainingMs: null,
+          escapeBearingDeg: concentric.escapeBearingDeg,
+          escapeDistanceMeters: concentric.escapeDistanceMeters,
+          escapeCardinal: concentric.escapeCardinal,
+          accuracyMeters: Math.round(accuracyMeters),
+        };
+
+        const nextWarnCount = timerPlan.isNewEntry
+          ? (player.yellowWarningsCount ?? 0) + 1
+          : player.yellowWarningsCount ?? 0;
+
+        const batch = db.batch();
+        batch.set(
+          db.collection('players_admin').doc(player.playerId),
+          {
+            yellowZoneState: yellowZoneNow,
+            yellowWarningsCount: nextWarnCount,
+            updatedAtMs: nowMs,
+          },
+          { merge: true }
+        );
+        if (player.uid) {
+          batch.set(
+            db.collection('players_private').doc(player.uid),
+            { yellowZoneState: yellowZoneNow, updatedAtMs: nowMs },
+            { merge: true }
+          );
+        }
+        await batch.commit();
+
+        if (timerPlan.isNewEntry && nextWarnCount === 4) {
+          await recordAnomalyAlert({
+            type: 'YELLOW_ZONE_REPEAT_BAIT',
+            severity: 'MEDIUM',
+            summary: `${player.displayName} entered Yellow Warning Zones ${nextWarnCount} times (possible border stalling).`,
+            playerIds: [player.playerId],
+            playerNames: [player.displayName],
+            metadata: { zoneName: concentric.sourceZoneName, count: nextWarnCount },
+          }, nowMs).catch(() => undefined);
+        }
+      } else if (
+        concentric.status === 'CLEAR' &&
+        concentric.clearPastYellowHysteresis &&
+        yellowZoneNow?.active
+      ) {
+        const remainingMsAtExit = Math.max(0, yellowZoneNow.expiresAtMs - nowMs);
+        const spentMs = Math.max(0, nowMs - yellowZoneNow.startedAtMs);
+        yellowZoneNow = null;
+        exitedYellow = true;
+        const batch = db.batch();
+        batch.set(
+          db.collection('players_admin').doc(player.playerId),
+          {
+            yellowZoneState: null,
+            lastExitedYellowAtMs: nowMs,
+            lastYellowRemainingMs: remainingMsAtExit,
+            yellowCumulativeMsUsed: (player.yellowCumulativeMsUsed ?? 0) + spentMs,
+            updatedAtMs: nowMs,
+          },
+          { merge: true }
+        );
+        if (player.uid) {
+          batch.set(
+            db.collection('players_private').doc(player.uid),
+            { yellowZoneState: null, updatedAtMs: nowMs },
+            { merge: true }
+          );
+        }
+        await batch.commit();
+      }
+      // Note: LOW_ACCURACY intentionally neither starts nor clears an active Yellow timer!
+    }
 
     if (transition.action === 'RESTRICT_LOCK' && transition.primaryViolation) {
       restrictionNow = {
@@ -457,7 +644,9 @@ export async function POST(req: NextRequest) {
             }
           : null,
       insideSafeZone: evalRes.insideSafeZoneIds.length > 0,
-      nextUploadAfterSeconds: preset.uploadIntervalSec,
+      yellowZone: yellowZoneNow,
+      exitedYellow,
+      nextUploadAfterSeconds: yellowZoneNow?.active ? 3 : preset.uploadIntervalSec,
       serverNowMs: nowMs,
     });
   } catch (err) {

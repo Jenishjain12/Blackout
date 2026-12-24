@@ -2,6 +2,10 @@
 
 import { useEffect, useRef } from 'react';
 import type * as LeafletNS from 'leaflet';
+import {
+  buildOuterBufferPolygon,
+  buildInnerWarningStripRing,
+} from '@/lib/geo-math';
 import type { GeoZoneDoc, SectorDoc } from '@/types/game';
 
 export interface RadarMarker {
@@ -170,7 +174,31 @@ export function TacticalRadarMap({
       const latlngs: LeafletNS.LatLngExpression[] = z.polygon.map((p) => [p.lat, p.lng]);
       let style: LeafletNS.PolylineOptions;
 
-      if (isEffectivelyRed) {
+      if (z.type === 'YELLOW_ZONE') {
+        style = {
+          color: '#D97706',
+          weight: 2,
+          fillColor: '#D97706',
+          fillOpacity: 0.2,
+          dashArray: '5 4',
+        };
+      } else if (isEffectivelyRed) {
+        if (z.yellowBufferEnabled !== false) {
+          const bufM = z.yellowBufferMeters ?? 12;
+          if (bufM > 0) {
+            const outerPts = buildOuterBufferPolygon(z.polygon, bufM);
+            L.polygon(
+              outerPts.map((p) => [p.lat, p.lng]),
+              {
+                color: '#D97706',
+                weight: 1.5,
+                fillColor: '#D97706',
+                fillOpacity: 0.14,
+                dashArray: '5 5',
+              }
+            ).addTo(group);
+          }
+        }
         style = {
           color: '#EF4444',
           weight: 2,
@@ -197,6 +225,22 @@ export function TacticalRadarMap({
                 ? 'ELIMINATE_IMMEDIATELY'
                 : safeZonePolicy;
         if (effective === 'ELIMINATE_IMMEDIATELY') {
+          if (z.yellowBufferEnabled !== false) {
+            const bufM = z.yellowBufferMeters ?? 12;
+            if (bufM > 0) {
+              const outerPts = buildOuterBufferPolygon(z.polygon, bufM);
+              L.polygon(
+                outerPts.map((p) => [p.lat, p.lng]),
+                {
+                  color: '#D97706',
+                  weight: 1.5,
+                  fillColor: '#D97706',
+                  fillOpacity: 0.14,
+                  dashArray: '5 5',
+                }
+              ).addTo(group);
+            }
+          }
           style = {
             color: '#F59E0B',
             weight: 2,
@@ -222,6 +266,25 @@ export function TacticalRadarMap({
           };
         }
       } else {
+        if (z.yellowBufferEnabled !== false) {
+          const insetM = z.yellowBufferMeters ?? 10;
+          if (insetM > 0) {
+            const strip = buildInnerWarningStripRing(z.polygon, insetM);
+            L.polygon(
+              [
+                strip.outer.map((p): [number, number] => [p.lat, p.lng]),
+                strip.inner.map((p): [number, number] => [p.lat, p.lng]),
+              ],
+              {
+                color: '#D97706',
+                weight: 1,
+                fillColor: '#D97706',
+                fillOpacity: 0.14,
+                dashArray: '4 5',
+              }
+            ).addTo(group);
+          }
+        }
         style = {
           color: '#F4F4F5',
           weight: 1.5,

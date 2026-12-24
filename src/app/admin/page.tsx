@@ -1950,6 +1950,8 @@ export default function AdminPage() {
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
               {(
                 [
+                  'STEP_YELLOW_ZONE',
+                  'CROSS_RED_ZONE',
                   'MANHUNT_WAVE_30S',
                   'END_WAVE_DARK',
                   'MOVE_PLAYERS',
@@ -1974,14 +1976,18 @@ export default function AdminPage() {
                   }
                   className={cn(
                     'border py-2.5 font-mono text-[10px] font-semibold uppercase tracking-wider hover:border-ink hover:text-ink',
-                    t === 'MANHUNT_WAVE_30S' || t === 'SAFE_ZONE_ELIMINATE'
+                    t === 'MANHUNT_WAVE_30S' || t === 'SAFE_ZONE_ELIMINATE' || t === 'CROSS_RED_ZONE'
                       ? 'border-crimson bg-crimson/20 text-crimson-bright'
-                      : t === 'END_WAVE_DARK' || t === 'REVEAL_SWEEP' || t === 'BADGE_REPORT'
+                      : t === 'END_WAVE_DARK' || t === 'REVEAL_SWEEP' || t === 'BADGE_REPORT' || t === 'STEP_YELLOW_ZONE'
                         ? 'border-amber-signal/60 bg-amber-signal/10 text-amber-bright'
                         : 'border-hairline-active bg-carbon text-titanium'
                   )}
                 >
-                  {t === 'MANHUNT_WAVE_30S'
+                  {t === 'STEP_YELLOW_ZONE'
+                    ? 'Step Yellow Zone (20s)'
+                    : t === 'CROSS_RED_ZONE'
+                      ? 'Cross Red Zone (Out)'
+                      : t === 'MANHUNT_WAVE_30S'
                     ? 'Launch 30s Manhunt Wave'
                     : t === 'END_WAVE_DARK'
                       ? 'End Wave (Go Dark)'

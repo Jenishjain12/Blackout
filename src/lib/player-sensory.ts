@@ -37,6 +37,9 @@ export type SensoryCueId =
   | 'TAG_SCORED'
   | 'TARGET_REASSIGNED'
   | 'RESTRICTED_OR_WARNING'
+  | 'YELLOW_ZONE_ENTER'
+  | 'YELLOW_ZONE_TICK_FINAL_5S'
+  | 'YELLOW_ZONE_EXIT_SAFE'
   | 'ELIMINATED'
   | 'FINALE_1V1_ENTER'
   | 'CHAMPION_END'
@@ -62,6 +65,9 @@ const HAPTIC_PATTERNS: Record<SensoryCueId, number[]> = {
   TAG_SCORED: [40, 40, 100],
   TARGET_REASSIGNED: [50, 50, 50],
   RESTRICTED_OR_WARNING: [140, 60, 140, 60, 140],
+  YELLOW_ZONE_ENTER: [90, 50, 90],
+  YELLOW_ZONE_TICK_FINAL_5S: [30],
+  YELLOW_ZONE_EXIT_SAFE: [40, 30, 40],
   ELIMINATED: [200, 80, 280],
   FINALE_1V1_ENTER: [120, 90, 180],
   CHAMPION_END: [60, 40, 60, 40, 180],
@@ -81,6 +87,9 @@ const VISUAL_MAP: Record<
   TAG_SCORED: { color: 'EMERALD', durationMs: 650, label: 'TAG VERIFIED' },
   TARGET_REASSIGNED: { color: 'TITANIUM', durationMs: 520, label: 'CONTRACT UPDATED' },
   RESTRICTED_OR_WARNING: { color: 'CRIMSON', durationMs: 950, label: 'EVENT CONTROL ALERT' },
+  YELLOW_ZONE_ENTER: { color: 'AMBER', durationMs: 900, label: 'YELLOW WARNING ZONE' },
+  YELLOW_ZONE_TICK_FINAL_5S: { color: 'CRIMSON', durationMs: 220 },
+  YELLOW_ZONE_EXIT_SAFE: { color: 'EMERALD', durationMs: 650, label: 'ZONE CLEARED' },
   ELIMINATED: { color: 'CRIMSON', durationMs: 1200, label: 'SIGNAL LOST' },
   FINALE_1V1_ENTER: { color: 'CRIMSON', durationMs: 1100, label: 'FINAL 1v1' },
   CHAMPION_END: { color: 'TITANIUM', durationMs: 1400 },
@@ -215,6 +224,15 @@ export function triggerSensoryCue(
       break;
     case 'RESTRICTED_OR_WARNING':
       scheduleDoubleBuzz({ startOffsetSec, gainPeak: 0.22 });
+      break;
+    case 'YELLOW_ZONE_ENTER':
+      scheduleHarmonicChime({ startOffsetSec, freqs: [440, 370], stepSec: 0.11, gainPeak: 0.2 });
+      break;
+    case 'YELLOW_ZONE_TICK_FINAL_5S':
+      scheduleClickTick({ startOffsetSec, freq: 880, durationSec: 0.08, gainPeak: 0.19 });
+      break;
+    case 'YELLOW_ZONE_EXIT_SAFE':
+      scheduleHarmonicChime({ startOffsetSec, freqs: [523.25, 783.99], stepSec: 0.08, gainPeak: 0.16 });
       break;
     case 'ELIMINATED':
       scheduleDescendingDrop({

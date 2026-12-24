@@ -417,6 +417,7 @@ export async function restorePlayerIntoLoop(input: {
       status: 'ALIVE',
       isRestricted: false,
       restriction: null,
+      yellowZoneState: null,
       hunterId: splice.lateJoinerHunterId,
       targetId: splice.lateJoinerTargetId,
       eliminatedAtMs: null,

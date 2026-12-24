@@ -25,8 +25,8 @@ const RULES = [
   },
   {
     num: '05',
-    title: 'No-Entry Safe Zones (Instant Elimination)',
-    text: 'Classrooms, labs, the Gyandan Resource Centre library, and washrooms are strictly OFF-LIMITS during active play. Having a verified GPS fix inside them triggers immediate elimination. For washroom or medical emergencies, ask a Marshal for a temporary 10-minute exemption first.',
+    title: 'Two-Layer Zone Rule (Yellow Warning → Inner Elimination)',
+    text: 'Red Zones, No-Entry Safe Zones (classrooms, labs, the Gyandan Resource Centre library, washrooms), and outside the Play Boundary cause immediate elimination. Every restricted zone is wrapped by an outer Yellow Warning Zone (~12m) — stepping in starts a 20-second exit countdown. Exit cleanly before it hits zero to survive; stay inside past zero (or cross straight into the Red/Safe core) and you are eliminated. Re-entering quickly resumes your remaining time.',
   },
   {
     num: '06',

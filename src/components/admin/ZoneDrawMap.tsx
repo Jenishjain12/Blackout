@@ -2,6 +2,10 @@
 
 import { useEffect, useRef } from 'react';
 import type * as LeafletNS from 'leaflet';
+import {
+  buildInnerWarningStripRing,
+  buildOuterBufferPolygon,
+} from '@/lib/geo-math';
 import type { GeoPoint, GeoZoneDoc, GeoZoneType } from '@/types/game';
 
 interface ZoneDrawMapProps {
@@ -111,7 +115,20 @@ export function ZoneDrawMap({
     for (const z of existingZones) {
       if (!z.polygon || z.polygon.length < 3) continue;
       const color =
-        z.type === 'RED_ZONE' ? '#EF4444' : z.type === 'SAFE_ZONE' ? '#10B981' : '#F4F4F5';
+        z.type === 'RED_ZONE'
+          ? '#EF4444'
+          : z.type === 'YELLOW_ZONE'
+            ? '#D97706'
+            : z.type === 'SAFE_ZONE'
+              ? '#10B981'
+              : '#F4F4F5';
+      if (z.active && z.yellowBufferEnabled !== false && (z.type === 'RED_ZONE' || z.type === 'SAFE_ZONE')) {
+        const outer = buildOuterBufferPolygon(z.polygon, z.yellowBufferMeters ?? 12);
+        L.polygon(
+          outer.map((p) => [p.lat, p.lng]),
+          { color: '#D97706', weight: 1, fillColor: '#D97706', fillOpacity: 0.11, dashArray: '4 4' }
+        ).addTo(g);
+      }
       const poly = L.polygon(
         z.polygon.map((p) => [p.lat, p.lng]),
         {
@@ -135,10 +152,33 @@ export function ZoneDrawMap({
     if (draftVertices.length === 0) return;
 
     const color =
-      draftType === 'RED_ZONE' ? '#EF4444' : draftType === 'SAFE_ZONE' ? '#10B981' : '#F4F4F5';
+      draftType === 'RED_ZONE'
+        ? '#EF4444'
+        : draftType === 'YELLOW_ZONE'
+          ? '#D97706'
+          : draftType === 'SAFE_ZONE'
+            ? '#10B981'
+            : '#F4F4F5';
 
     const latlngs: LeafletNS.LatLngExpression[] = draftVertices.map((p) => [p.lat, p.lng]);
     if (draftVertices.length >= 3) {
+      // Live preview auto-generated Yellow Buffer ring while drawing!
+      if (draftType === 'RED_ZONE' || draftType === 'SAFE_ZONE') {
+        const previewOuter = buildOuterBufferPolygon(draftVertices, 12);
+        L.polygon(
+          previewOuter.map((p) => [p.lat, p.lng]),
+          { color: '#D97706', weight: 1.5, fillColor: '#D97706', fillOpacity: 0.14, dashArray: '5 5' }
+        ).addTo(g);
+      } else if (draftType === 'PLAY_BOUNDARY') {
+        const strip = buildInnerWarningStripRing(draftVertices, 10);
+        L.polygon(
+          [
+            strip.outer.map((p): [number, number] => [p.lat, p.lng]),
+            strip.inner.map((p): [number, number] => [p.lat, p.lng]),
+          ],
+          { color: '#D97706', weight: 1, fillColor: '#D97706', fillOpacity: 0.14, dashArray: '4 5' }
+        ).addTo(g);
+      }
       L.polygon(latlngs, {
         color,
         weight: 2.5,

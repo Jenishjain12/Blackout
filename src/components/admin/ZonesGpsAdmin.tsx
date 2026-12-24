@@ -339,6 +339,62 @@ export function ZonesGpsAdmin({ sectors, onToast }: ZonesGpsAdminProps) {
             <Crosshair className="h-3.5 w-3.5" />
             Use My GPS
           </button>
+          <div className="mt-3 flex flex-wrap items-center gap-3 border-t border-amber-signal/30 pt-3">
+            <button
+              type="button"
+              onClick={() =>
+                void saveSettingsPatch({
+                  yellowZonesEnabled: !(settings.yellowZonesEnabled !== false),
+                })
+              }
+              className={cn(
+                'border px-2.5 py-1.5 font-mono text-[10px] font-bold uppercase tracking-wider',
+                settings.yellowZonesEnabled !== false
+                  ? 'border-amber-signal bg-amber-signal/20 text-amber-bright'
+                  : 'border-hairline bg-obsidian text-muted'
+              )}
+            >
+              Yellow Buffers: {settings.yellowZonesEnabled !== false ? 'ON' : 'OFF'}
+            </button>
+            {(
+              [
+                ['defaultYellowBufferMeters', 'Buffer (m)', 5, 30, 12],
+                ['boundaryYellowBufferMeters', 'Boundary Strip (m)', 5, 25, 10],
+                ['yellowTimerSeconds', 'Timer (s)', 10, 60, 20],
+                ['yellowGraceSeconds', 'Grace (s)', 0, 8, 3],
+                ['yellowReentryCooldownSeconds', 'Re-Entry CD (s)', 0, 60, 15],
+              ] as const
+            ).map(([key, label, min, max, fallback]) => (
+              <label key={key} className="flex items-center gap-1.5 font-mono text-[9px] uppercase text-muted">
+                {label}
+                <input
+                  type="number"
+                  min={min}
+                  max={max}
+                  defaultValue={settings[key] ?? fallback}
+                  onBlur={(e) =>
+                    void saveSettingsPatch({
+                      [key]: Math.max(min, Math.min(max, Number(e.target.value) || fallback)),
+                    })
+                  }
+                  className="w-14 border border-hairline-active bg-obsidian px-1.5 py-1 text-xs text-ink"
+                />
+              </label>
+            ))}
+            <select
+              value={settings.yellowTimerPolicy ?? 'RESUME_ON_QUICK_REENTRY'}
+              onChange={(e) =>
+                void saveSettingsPatch({
+                  yellowTimerPolicy: e.target.value as GpsSettingsDoc['yellowTimerPolicy'],
+                })
+              }
+              className="border border-hairline-active bg-obsidian px-2 py-1 text-[10px] text-ink"
+            >
+              <option value="RESUME_ON_QUICK_REENTRY">Resume on Quick Re-Entry</option>
+              <option value="CUMULATIVE_MATCH_BANK">Cumulative Match Bank</option>
+              <option value="RESET_EACH_ENTRY">Reset Each Entry</option>
+            </select>
+          </div>
         </div>
       )}
 
@@ -628,7 +684,8 @@ export function ZonesGpsAdmin({ sectors, onToast }: ZonesGpsAdminProps) {
             onChange={(e) => setDraftType(e.target.value as GeoZoneType)}
             className="touch-target border border-hairline-active bg-obsidian px-2 text-xs text-ink"
           >
-            <option value="RED_ZONE">RED ZONE (Restrict)</option>
+            <option value="RED_ZONE">RED ZONE (Eliminate)</option>
+            <option value="YELLOW_ZONE">YELLOW ZONE (Warning Timer)</option>
             <option value="PLAY_BOUNDARY">PLAY BOUNDARY (Outer)</option>
             <option value="SAFE_ZONE">SAFE ZONE (No-Tag)</option>
           </select>

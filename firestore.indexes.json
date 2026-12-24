@@ -4,101 +4,184 @@
       "collectionGroup": "public_events",
       "queryScope": "COLLECTION",
       "fields": [
-        { "fieldPath": "timestampMs", "order": "DESCENDING" }
+        {
+          "fieldPath": "timestampMs",
+          "order": "DESCENDING"
+        }
       ]
     },
     {
       "collectionGroup": "players_admin",
       "queryScope": "COLLECTION",
       "fields": [
-        { "fieldPath": "status", "order": "ASCENDING" },
-        { "fieldPath": "tagsCount", "order": "DESCENDING" }
+        {
+          "fieldPath": "status",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "tagsCount",
+          "order": "DESCENDING"
+        }
       ]
     },
     {
       "collectionGroup": "players_admin",
       "queryScope": "COLLECTION",
       "fields": [
-        { "fieldPath": "isDemo", "order": "ASCENDING" },
-        { "fieldPath": "status", "order": "ASCENDING" }
+        {
+          "fieldPath": "isDemo",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "status",
+          "order": "ASCENDING"
+        }
       ]
     },
     {
       "collectionGroup": "disputes",
       "queryScope": "COLLECTION",
       "fields": [
-        { "fieldPath": "status", "order": "ASCENDING" },
-        { "fieldPath": "createdAtMs", "order": "DESCENDING" }
+        {
+          "fieldPath": "status",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "createdAtMs",
+          "order": "DESCENDING"
+        }
       ]
     },
     {
       "collectionGroup": "audit_log",
       "queryScope": "COLLECTION",
       "fields": [
-        { "fieldPath": "timestampMs", "order": "DESCENDING" }
+        {
+          "fieldPath": "timestampMs",
+          "order": "DESCENDING"
+        }
       ]
     },
     {
       "collectionGroup": "audit_log",
       "queryScope": "COLLECTION",
       "fields": [
-        { "fieldPath": "subjectPlayerId", "order": "ASCENDING" },
-        { "fieldPath": "action", "order": "ASCENDING" },
-        { "fieldPath": "timestampMs", "order": "DESCENDING" }
+        {
+          "fieldPath": "subjectPlayerId",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "action",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "timestampMs",
+          "order": "DESCENDING"
+        }
       ]
     },
     {
       "collectionGroup": "compliance_reports",
       "queryScope": "COLLECTION",
       "fields": [
-        { "fieldPath": "status", "order": "ASCENDING" },
-        { "fieldPath": "createdAtMs", "order": "DESCENDING" }
+        {
+          "fieldPath": "status",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "createdAtMs",
+          "order": "DESCENDING"
+        }
       ]
     },
     {
       "collectionGroup": "compliance_reports",
       "queryScope": "COLLECTION",
       "fields": [
-        { "fieldPath": "reporterPlayerId", "order": "ASCENDING" },
-        { "fieldPath": "status", "order": "ASCENDING" }
+        {
+          "fieldPath": "reporterPlayerId",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "status",
+          "order": "ASCENDING"
+        }
       ]
     },
     {
       "collectionGroup": "anomaly_alerts",
       "queryScope": "COLLECTION",
       "fields": [
-        { "fieldPath": "status", "order": "ASCENDING" },
-        { "fieldPath": "createdAtMs", "order": "DESCENDING" }
+        {
+          "fieldPath": "status",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "createdAtMs",
+          "order": "DESCENDING"
+        }
       ]
     },
     {
       "collectionGroup": "rate_limits",
       "queryScope": "COLLECTION",
       "fields": [
-        { "fieldPath": "expiresAtMs", "order": "ASCENDING" }
+        {
+          "fieldPath": "expiresAtMs",
+          "order": "ASCENDING"
+        }
       ]
     },
     {
       "collectionGroup": "player_locations",
       "queryScope": "COLLECTION",
       "fields": [
-        { "fieldPath": "isDemo", "order": "ASCENDING" },
-        { "fieldPath": "serverUpdatedAtMs", "order": "DESCENDING" }
+        {
+          "fieldPath": "isDemo",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "serverUpdatedAtMs",
+          "order": "DESCENDING"
+        }
       ]
     },
     {
       "collectionGroup": "geo_zones",
       "queryScope": "COLLECTION",
       "fields": [
-        { "fieldPath": "active", "order": "ASCENDING" },
-        { "fieldPath": "type", "order": "ASCENDING" }
+        {
+          "fieldPath": "active",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "type",
+          "order": "ASCENDING"
+        }
       ]
     },
     {
       "collectionGroup": "compliance_evidence",
       "queryScope": "COLLECTION",
       "fields": [
-        { "fieldPath": "sha256Hash", "order": "ASCENDING" }
+        {
+          "fieldPath": "sha256Hash",
+          "order": "ASCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "players_admin",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "yellowZoneState.active",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "yellowZoneState.expiresAtMs",
+          "order": "ASCENDING"
+        }
       ]
     }
   ],

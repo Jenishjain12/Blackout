@@ -62,6 +62,10 @@ export function buildGpsPublicConfig(settings: GpsSettingsDoc): GpsPublicConfig 
     waveAlsoShowsAnonymousCrowd: Boolean(settings.waveAlsoShowsAnonymousCrowd),
     waveEndLastPinGraceSeconds: settings.waveEndLastPinGraceSeconds ?? 0,
     safeZonePolicy: settings.safeZonePolicy ?? 'ELIMINATE_IMMEDIATELY',
+    yellowZonesEnabled: settings.yellowZonesEnabled !== false,
+    defaultYellowBufferMeters: settings.defaultYellowBufferMeters ?? 12,
+    boundaryYellowBufferMeters: settings.boundaryYellowBufferMeters ?? 10,
+    yellowTimerSeconds: settings.yellowTimerSeconds ?? 20,
   };
 }
 

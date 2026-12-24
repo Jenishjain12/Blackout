@@ -54,6 +54,7 @@ export function usePlayerSensory({
     isRestricted: boolean;
     warningId: string | null;
     status: string | null;
+    yellowActive: boolean;
   }>({
     phase: null,
     tagsCount: 0,
@@ -61,6 +62,7 @@ export function usePlayerSensory({
     isRestricted: false,
     warningId: null,
     status: null,
+    yellowActive: false,
   });
 
   useEffect(() => {
@@ -208,6 +210,7 @@ export function usePlayerSensory({
     const currRestricted = Boolean(player?.isRestricted);
     const currWarning = player?.activeWarning?.warningId ?? null;
     const currStatus = player?.status ?? null;
+    const currYellow = Boolean(player?.yellowZoneState?.active);
 
     if (!baselineReadyRef.current) {
       // Initial snapshot baseline — never blast fake sounds on page refresh
@@ -219,6 +222,7 @@ export function usePlayerSensory({
         isRestricted: currRestricted,
         warningId: currWarning,
         status: currStatus,
+        yellowActive: currYellow,
       };
       return;
     }
@@ -264,6 +268,12 @@ export function usePlayerSensory({
       ) {
         triggerSensoryCue('ELIMINATED', prefsRef.current);
       }
+
+      if (!prev.yellowActive && currYellow && dedup.claim(`yellow:enter:${player.yellowZoneState?.startedAtMs ?? 0}`)) {
+        triggerSensoryCue('YELLOW_ZONE_ENTER', prefsRef.current);
+      } else if (prev.yellowActive && !currYellow && currStatus === 'ALIVE' && dedup.claim(`yellow:exit:${Date.now() >> 10}`)) {
+        triggerSensoryCue('YELLOW_ZONE_EXIT_SAFE', prefsRef.current);
+      }
     }
 
     prevStateRef.current = {
@@ -273,8 +283,35 @@ export function usePlayerSensory({
       isRestricted: currRestricted,
       warningId: currWarning,
       status: currStatus,
+      yellowActive: currYellow,
     };
   }, [gameState, player, stageMode, clearScheduled]);
+
+  // Schedule final 5s accelerating amber ticks while inside an active Yellow Zone
+  useEffect(() => {
+    const yz = player?.yellowZoneState;
+    if (!yz?.active || yz.frozenRemainingMs || stageMode) return;
+    const timers: Array<ReturnType<typeof setTimeout>> = [];
+    const syncedNow = Date.now() + clockOffsetMs;
+    const dedup = dedupRef.current;
+    for (const sec of [5, 4, 3, 2, 1]) {
+      const targetMs = yz.expiresAtMs - sec * 1000;
+      const delay = targetMs - syncedNow;
+      if (delay >= -50) {
+        const key = `yellow:tick:${yz.startedAtMs}:${sec}`;
+        timers.push(
+          setTimeout(() => {
+            if (dedup.claim(key) && prefsRef.current.countdownTicksEnabled) {
+              triggerSensoryCue('YELLOW_ZONE_TICK_FINAL_5S', prefsRef.current);
+            }
+          }, Math.max(0, delay))
+        );
+      }
+    }
+    return () => {
+      for (const t of timers) clearTimeout(t);
+    };
+  }, [player?.yellowZoneState, clockOffsetMs, stageMode]);
 
   return { prefs, updatePrefs, preRollRemainingMs };
 }

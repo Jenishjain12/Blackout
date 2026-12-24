@@ -8,8 +8,11 @@ import {
   getAllGeoZones,
   getOrInitGpsSettings,
 } from '@/lib/gps-service';
+import { sweepExpiredYellowZones } from '@/lib/yellow-zone-service';
 import { getOrInitGameState } from '@/lib/server-game';
 import type { PlayerAdminDoc, PlayerLocationDoc } from '@/types/game';
+
+let lastYellowSweepAtMs = 0;
 
 /**
  * Full operational radar view for Coordinators (`/admin` → Live Radar).
@@ -20,8 +23,14 @@ export async function GET(req: Request) {
   if (!auth.ok) return auth.response;
 
   const nowMs = Date.now();
-  const [settings, gs, playersSnap, locations, zones, alertsSnap] = await Promise.all([
-    getOrInitGpsSettings(),
+  const settings = await getOrInitGpsSettings();
+  // Throttled anti-Airplane-Mode sweep (max once per 5s while Live Radar is open)
+  if (nowMs - lastYellowSweepAtMs >= 5_000) {
+    lastYellowSweepAtMs = nowMs;
+    await sweepExpiredYellowZones({ settings, nowMs }).catch(() => undefined);
+  }
+
+  const [gs, playersSnap, locations, zones, alertsSnap] = await Promise.all([
     getOrInitGameState(),
     getAdminDb().collection('players_admin').get(),
     getLocationStore().getAllLiveLocations(),
@@ -57,6 +66,7 @@ export async function GET(req: Request) {
       isRestricted: Boolean(p.isRestricted),
       restriction: p.restriction ?? null,
       restrictionCount: p.restrictionCount ?? 0,
+      yellowZoneState: p.yellowZoneState?.active ? p.yellowZoneState : null,
       safeZoneExemptUntilMs:
         p.safeZoneExemptUntilMs && p.safeZoneExemptUntilMs > nowMs
           ? p.safeZoneExemptUntilMs
@@ -89,6 +99,7 @@ export async function GET(req: Request) {
   });
 
   const aliveCount = items.filter((i) => i.status === 'ALIVE').length;
+  const yellowActiveCount = items.filter((i) => Boolean(i.yellowZoneState?.active)).length;
   const quotaEstimate = estimateFestDayGpsWrites({
     playerCount: Math.max(aliveCount, 100),
     hours: 4,
@@ -102,6 +113,7 @@ export async function GET(req: Request) {
     activeReveal: gs.activeReveal ?? null,
     zones,
     players: items,
+    yellowActiveCount,
     quotaEstimate,
     serverNowMs: nowMs,
   });

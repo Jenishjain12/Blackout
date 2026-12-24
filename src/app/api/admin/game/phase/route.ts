@@ -10,6 +10,10 @@ import {
   syncAllPlayersPrivate,
   writeAuditLog,
 } from '@/lib/server-game';
+import {
+  freezeYellowTimersOnPause,
+  resumeYellowTimersFromPause,
+} from '@/lib/yellow-zone-service';
 import type { GamePhase } from '@/types/game';
 
 export async function POST(req: Request) {
@@ -138,6 +142,12 @@ export async function POST(req: Request) {
     // Re-sync player private views when ending or returning to lobby
     if (nextPhase === 'ENDED' || nextPhase === 'LOBBY') {
       await syncAllPlayersPrivate(updatedState);
+
+    if (action === 'PAUSE') {
+      await freezeYellowTimersOnPause(nowMs).catch(() => undefined);
+    } else if (action === 'RESUME') {
+      await resumeYellowTimersFromPause(nowMs).catch(() => undefined);
+    }
     }
 
     await writeAuditLog({

@@ -426,10 +426,13 @@ export const adminGeoZoneSchema = z
   .object({
     name: z.string().trim().min(2).max(80),
     shortCode: z.string().trim().min(1).max(10).optional().default('ZONE'),
-    type: z.enum(['RED_ZONE', 'PLAY_BOUNDARY', 'SAFE_ZONE']),
+    type: z.enum(['RED_ZONE', 'PLAY_BOUNDARY', 'SAFE_ZONE', 'YELLOW_ZONE']),
     polygon: z.array(geoPointSchema).min(3).max(100),
     linkedSectorId: z.string().trim().max(80).nullable().optional().default(null),
     active: z.boolean().optional().default(true),
+    yellowBufferEnabled: z.boolean().optional(),
+    yellowBufferMeters: z.number().min(0).max(30).nullable().optional(),
+    yellowTimerSeconds: z.number().int().min(10).max(60).nullable().optional(),
     enforcementOverride: z
       .enum([
         'DEFAULT',
@@ -471,6 +474,17 @@ export const adminGpsSettingsSchema = z
     safeZoneLiveHitsRequired: z.number().int().min(1).max(3).optional(),
     safeZoneRevealHitsRequired: z.number().int().min(1).max(3).optional(),
     dualFinalistViolationMode: z.enum(['ADMIN_REVIEW', 'TIEBREAKER']).optional(),
+    yellowZonesEnabled: z.boolean().optional(),
+    defaultYellowBufferMeters: z.number().min(5).max(30).optional(),
+    boundaryYellowBufferMeters: z.number().min(5).max(25).optional(),
+    yellowTimerSeconds: z.number().int().min(10).max(60).optional(),
+    yellowGraceSeconds: z.number().int().min(0).max(8).optional(),
+    yellowMaxAccuracyMeters: z.number().min(10).max(50).optional(),
+    yellowExitHysteresisMeters: z.number().min(1).max(8).optional(),
+    yellowTimerPolicy: z
+      .enum(['RESUME_ON_QUICK_REENTRY', 'CUMULATIVE_MATCH_BANK', 'RESET_EACH_ENTRY'])
+      .optional(),
+    yellowReentryCooldownSeconds: z.number().int().min(0).max(60).optional(),
     hunterVisibilityMode: z
       .enum(['WAVE_ONLY_LIVE', 'ALWAYS_LIVE_TARGET', 'SECTOR_PING_ONLY'])
       .optional(),
@@ -540,6 +554,8 @@ export const adminDemoSimulateExtendedSchema = z
         'MANHUNT_WAVE_30S',
         'END_WAVE_DARK',
         'SAFE_ZONE_ELIMINATE',
+        'STEP_YELLOW_ZONE',
+        'CROSS_RED_ZONE',
       ])
       .optional()
       .default('AUTO'),
