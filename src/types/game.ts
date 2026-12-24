@@ -83,7 +83,8 @@ export type AnomalyAlertType =
   | 'GPS_PERMISSION_REVOKED'
   | 'RED_ZONE_REPEAT_OFFENDER'
   | 'SAFE_ZONE_LOW_ACCURACY_REVIEW'
-  | 'DUAL_FINALIST_ZONE_VIOLATION';
+  | 'DUAL_FINALIST_ZONE_VIOLATION'
+  | 'DUPLICATE_COMPLIANCE_PHOTO';
 
 export type AnomalyAlertStatus = 'OPEN' | 'REVIEWED_OK' | 'ACTION_TAKEN';
 
@@ -155,6 +156,43 @@ export interface ComplianceHistoryEntry {
  * Server-only badge compliance / tamper report (`compliance_reports/{reportId}`).
  * Zero direct client access.
  */
+export type ComplianceEvidenceMime = 'image/jpeg' | 'image/webp';
+export type ComplianceEvidenceCaptureSource =
+  | 'LIVE_CAMERA'
+  | 'FILE_UPLOAD'
+  | 'DEMO_SYNTHETIC';
+
+export interface ComplianceEvidencePayload {
+  mimeType: ComplianceEvidenceMime;
+  base64: string;
+  width: number;
+  height: number;
+  captureSource: ComplianceEvidenceCaptureSource;
+}
+
+export interface ComplianceEvidenceDoc {
+  reportId: string;
+  mimeType: ComplianceEvidenceMime;
+  imageBase64: string; // raw base64 without data: prefix
+  byteSize: number;
+  width: number;
+  height: number;
+  sha256Hash: string;
+  captureSource: ComplianceEvidenceCaptureSource;
+  uploadedByRole: 'PLAYER' | 'MARSHAL' | 'ADMIN';
+  uploadedById: string;
+  phaseAtUpload: GamePhase;
+  uploadedAtMs: number;
+  isDemo: boolean;
+}
+
+export interface ComplianceEvidenceSettings {
+  complianceEvidenceEnabled: boolean;
+  compliancePhotoRequiredForBackQr: boolean;
+  complianceAllowFileUpload: boolean;
+  marshalCanViewEvidencePhotos: boolean;
+}
+
 export interface ComplianceReportDoc {
   id: string;
   source: ComplianceSource;
@@ -168,6 +206,13 @@ export interface ComplianceReportDoc {
   sectorId: string | null;
   note: string;
   hasOfflineProof: boolean;
+  hasEvidencePhoto?: boolean;
+  evidenceMimeType?: ComplianceEvidenceMime | null;
+  evidenceByteSize?: number | null;
+  evidenceCaptureSource?: ComplianceEvidenceCaptureSource | null;
+  evidenceSha256Short?: string | null;
+  evidenceDuplicateOfReportId?: string | null;
+  evidencePurgedAtMs?: number | null;
   phaseAtReport: GamePhase;
   status: ComplianceStatus;
   actionBy: string | null;
@@ -189,6 +234,13 @@ export interface ComplianceReportView {
   sectorName: string | null;
   note: string;
   hasOfflineProof: boolean;
+  hasEvidencePhoto?: boolean;
+  evidenceMimeType?: ComplianceEvidenceMime | null;
+  evidenceByteSize?: number | null;
+  evidenceCaptureSource?: ComplianceEvidenceCaptureSource | null;
+  evidenceSha256Short?: string | null;
+  evidenceDuplicateOfReportId?: string | null;
+  evidencePurgedAtMs?: number | null;
   phaseAtReport: GamePhase;
   status: ComplianceStatus;
   actionBy: string | null;
@@ -299,6 +351,7 @@ export interface GameStatePublic {
   replayPublished?: boolean;
   ghostMinDistanceMeters?: number;
   wavePreRollSeconds?: number;
+  complianceSettings?: ComplianceEvidenceSettings;
   casterConfig?: CasterConfig;
   serverTimeMs: number;
   updatedAtMs: number;

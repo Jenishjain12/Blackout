@@ -98,6 +98,10 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    match /compliance_evidence/{reportId} {
+      allow read, write: if false;
+    }
+
     match /anomaly_alerts/{alertId} {
       allow read, write: if false;
     }

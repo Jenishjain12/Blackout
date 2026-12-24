@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { verifyMarshalOrAdminAuth } from '@/lib/auth';
 import { verifySameOrigin } from '@/lib/csrf';
+import { MAX_BODY_BYTES_EVIDENCE, readBoundedJson } from '@/lib/http-security';
 import { marshalComplianceFlagSchema } from '@/lib/validation';
 import { createMarshalSpotFlag } from '@/lib/compliance-service';
 
@@ -11,14 +12,10 @@ export async function POST(req: NextRequest) {
   const auth = await verifyMarshalOrAdminAuth(req);
   if (!auth.ok) return auth.response;
 
-  let body: unknown;
-  try {
-    body = await req.json();
-  } catch {
-    return NextResponse.json({ error: 'Invalid JSON request body.' }, { status: 400 });
-  }
+  const bodyRes = await readBoundedJson(req, MAX_BODY_BYTES_EVIDENCE);
+  if (!bodyRes.ok) return bodyRes.response;
 
-  const parsed = marshalComplianceFlagSchema.safeParse(body);
+  const parsed = marshalComplianceFlagSchema.safeParse(bodyRes.body);
   if (!parsed.success) {
     return NextResponse.json(
       { error: parsed.error.issues[0]?.message || 'Invalid spot-flag payload.' },
@@ -34,6 +31,7 @@ export async function POST(req: NextRequest) {
       note: parsed.data.note,
       issueImmediateWarning: parsed.data.issueImmediateWarning,
       adminMessage: parsed.data.adminMessage,
+      evidence: parsed.data.evidence,
       actorRole: auth.role,
       actorId: auth.actorId,
       actorLabel: auth.actorLabel,

@@ -47,13 +47,20 @@ export async function POST(req: Request) {
       removedCount++;
     }
 
-    // Also remove demo compliance reports cleanly
+    // Also remove demo compliance reports & evidence blobs cleanly
     const demoReportsSnap = await db
       .collection('compliance_reports')
       .where('isDemo', '==', true)
       .get();
     for (const r of demoReportsSnap.docs) {
       batch.delete(r.ref);
+    }
+    const demoEvidenceSnap = await db
+      .collection('compliance_evidence')
+      .where('isDemo', '==', true)
+      .get();
+    for (const e of demoEvidenceSnap.docs) {
+      batch.delete(e.ref);
     }
 
     // Clear demo anomaly alerts if no real alive players remain

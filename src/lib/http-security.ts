@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 
 export const MAX_BODY_BYTES_DEFAULT = 16 * 1024; // 16 KB
 export const MAX_BODY_BYTES_IMPORT = 256 * 1024; // 256 KB
+export const MAX_BODY_BYTES_EVIDENCE = 384 * 1024; // 384 KB (compliance photo routes only)
 
 /**
  * Safely parses JSON body while enforcing a hard byte-length cap against DoS payloads.

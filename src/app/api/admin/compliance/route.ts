@@ -1,6 +1,8 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { verifyAdminAuth } from '@/lib/auth';
 import { listComplianceReportViews } from '@/lib/compliance-service';
+import { DEFAULT_COMPLIANCE_SETTINGS } from '@/lib/evidence-validator';
+import { getOrInitGameState } from '@/lib/server-game';
 import type { ComplianceStatus } from '@/types/game';
 
 export async function GET(req: NextRequest) {
@@ -16,10 +18,19 @@ export async function GET(req: NextRequest) {
   }
 
   try {
-    const all = await listComplianceReportViews({ includeReporter: true });
+    const [all, gs] = await Promise.all([
+      listComplianceReportViews({ includeReporter: true }),
+      getOrInitGameState(),
+    ]);
     const filtered = statuses
       ? all.filter((r) => statuses!.includes(r.status))
       : all;
+
+    const evidenceReports = all.filter((r) => Boolean(r.hasEvidencePhoto));
+    const evidenceTotalBytes = evidenceReports.reduce(
+      (sum, r) => sum + (r.evidenceByteSize ?? 0),
+      0
+    );
 
     return NextResponse.json({
       ok: true,
@@ -29,6 +40,12 @@ export async function GET(req: NextRequest) {
         open: all.filter((r) => r.status === 'OPEN').length,
         warned: all.filter((r) => r.status === 'WARNED').length,
         resolved: all.filter((r) => r.status.startsWith('RESOLVED_')).length,
+        evidencePhotos: evidenceReports.length,
+        evidenceTotalBytes,
+      },
+      complianceSettings: {
+        ...DEFAULT_COMPLIANCE_SETTINGS,
+        ...(gs.complianceSettings ?? {}),
       },
     });
   } catch (err) {

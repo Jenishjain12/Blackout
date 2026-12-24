@@ -265,6 +265,29 @@ export const complianceReasonSchema = z.enum([
   'QR_COVERED_OR_HIDDEN',
 ]);
 
+export const complianceEvidenceSchema = z
+  .object({
+    mimeType: z.enum(['image/jpeg', 'image/webp']),
+    base64: z
+      .string()
+      .min(64)
+      .max(260_000)
+      .regex(/^[A-Za-z0-9+/]+={0,2}$/, 'Invalid base64 image payload.'),
+    width: z.number().int().min(64).max(1920),
+    height: z.number().int().min(64).max(1920),
+    captureSource: z.enum(['LIVE_CAMERA', 'FILE_UPLOAD', 'DEMO_SYNTHETIC']),
+  })
+  .strict();
+
+export const adminComplianceSettingsSchema = z
+  .object({
+    complianceEvidenceEnabled: z.boolean().optional(),
+    compliancePhotoRequiredForBackQr: z.boolean().optional(),
+    complianceAllowFileUpload: z.boolean().optional(),
+    marshalCanViewEvidencePhotos: z.boolean().optional(),
+  })
+  .strict();
+
 /**
  * `.strict()` rejects spoofed fields like `targetId`, `isAdmin`, `tagsCount`.
  * Server ALWAYS resolves `accusedPlayerId = hunter.targetId`.
@@ -275,6 +298,7 @@ export const reportBadgeSchema = z
     sectorId: z.string().trim().max(80).optional().nullable(),
     note: z.string().trim().max(280).optional().default(''),
     hasOfflineProof: z.boolean().optional().default(false),
+    evidence: complianceEvidenceSchema.optional(),
   })
   .strict();
 
@@ -295,6 +319,7 @@ export const marshalComplianceFlagSchema = z
     note: z.string().trim().max(280).optional().default(''),
     issueImmediateWarning: z.boolean().optional().default(false),
     adminMessage: z.string().trim().max(280).optional(),
+    evidence: complianceEvidenceSchema.optional(),
   })
   .strict();
 

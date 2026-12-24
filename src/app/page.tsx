@@ -339,7 +339,9 @@ export default function EntryPage() {
                 >
                   {rulesAccepted && <Check className="h-3.5 w-3.5 stroke-[3]" />}
                 </span>
-                <span>I agree to obey all SKIT Jaipur campus safety & Safe Zone rules.</span>
+                <span>
+                  I agree to obey all SKIT Jaipur campus safety &amp; Safe Zone rules. Confidential compliance photos may be snapped outdoors strictly of the upper back/backpack (no faces, washrooms, or private rooms) and deleted after Pravah 2027.
+                </span>
               </button>
 
               <button

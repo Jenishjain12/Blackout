@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { verifyPlayerWithDeviceSession } from '@/lib/auth';
 import { verifySameOrigin } from '@/lib/csrf';
-import { readBoundedJson } from '@/lib/http-security';
+import { MAX_BODY_BYTES_EVIDENCE, readBoundedJson } from '@/lib/http-security';
 import { reportBadgeSchema } from '@/lib/validation';
 import { createHunterComplianceReport } from '@/lib/compliance-service';
 
@@ -12,7 +12,7 @@ export async function POST(req: NextRequest) {
   const auth = await verifyPlayerWithDeviceSession(req);
   if (!auth.ok) return auth.response;
 
-  const bodyRes = await readBoundedJson(req);
+  const bodyRes = await readBoundedJson(req, MAX_BODY_BYTES_EVIDENCE);
   if (!bodyRes.ok) return bodyRes.response;
 
   // `.strict()` rejects spoofed `targetId` — server resolves `hunter.targetId` exclusively.
@@ -31,6 +31,7 @@ export async function POST(req: NextRequest) {
       sectorId: parsed.data.sectorId ?? null,
       note: parsed.data.note,
       hasOfflineProof: parsed.data.hasOfflineProof,
+      evidence: parsed.data.evidence,
     });
     if (!res.ok) {
       return NextResponse.json(

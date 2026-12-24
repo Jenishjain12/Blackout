@@ -38,6 +38,11 @@ const RULES = [
     title: 'Dead-Phone & Fair Play Rule',
     text: "Eliminations verify strictly on the hunter's phone — a target's dead battery does not block a valid back QR scan. Disputes never pause the whole game. Deliberately throwing tags to farm Top Hunter disqualifies both players.",
   },
+  {
+    num: '08',
+    title: 'Confidential Compliance Photos',
+    text: 'To verify missing or covered back QR placards, hunters or Marshals may snap a back-angle photo strictly outdoors (no faces or private rooms). Photos are visible only to Event Control during the event and deleted after Pravah 2027. Taking photos in washrooms or restricted rooms results in immediate DQ.',
+  },
 ];
 
 export function PrintableRulesPoster() {

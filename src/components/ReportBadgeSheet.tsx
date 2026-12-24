@@ -5,14 +5,21 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { AlertTriangle, Loader2, ShieldAlert, X } from 'lucide-react';
 import { apiFetch, type ApiFetchError } from '@/lib/api-client';
 import { COMPLIANCE_REASON_LABELS } from '@/lib/constants';
+import { EvidenceCaptureBox } from '@/components/EvidenceCaptureBox';
+import type { CompressedEvidenceResult } from '@/lib/evidence-image';
 import { cn } from '@/lib/cn';
-import type { ComplianceReason, SectorDoc } from '@/types/game';
+import type {
+  ComplianceEvidenceSettings,
+  ComplianceReason,
+  SectorDoc,
+} from '@/types/game';
 
 interface ReportBadgeSheetProps {
   open: boolean;
   onClose: () => void;
   sectors: SectorDoc[];
   currentSectorId?: string | null;
+  complianceSettings?: ComplianceEvidenceSettings | null;
   onSuccess: (message: string) => void;
 }
 
@@ -33,14 +40,23 @@ export function ReportBadgeSheet({
   onClose,
   sectors,
   currentSectorId,
+  complianceSettings,
   onSuccess,
 }: ReportBadgeSheetProps) {
   const [reason, setReason] = useState<ComplianceReason>('BACK_QR_REMOVED');
   const [sectorId, setSectorId] = useState(currentSectorId || '');
   const [note, setNote] = useState('');
   const [hasOfflineProof, setHasOfflineProof] = useState(false);
+  const [evidence, setEvidence] = useState<CompressedEvidenceResult | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const evidenceEnabled = complianceSettings?.complianceEvidenceEnabled !== false;
+  const allowFileUpload = Boolean(complianceSettings?.complianceAllowFileUpload);
+  const requiredHint = Boolean(
+    complianceSettings?.compliancePhotoRequiredForBackQr &&
+      (reason === 'BACK_QR_REMOVED' || reason === 'BACK_QR_COVERED_OR_BAG')
+  );
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -56,10 +72,22 @@ export function ReportBadgeSheet({
           sectorId: sectorId || null,
           note: note.trim(),
           hasOfflineProof,
+          ...(evidence
+            ? {
+                evidence: {
+                  mimeType: evidence.mimeType,
+                  base64: evidence.base64,
+                  width: evidence.width,
+                  height: evidence.height,
+                  captureSource: evidence.captureSource,
+                },
+              }
+            : {}),
         }),
       });
       setNote('');
       setHasOfflineProof(false);
+      setEvidence(null);
       onSuccess(res.message);
       onClose();
     } catch (err) {
@@ -170,6 +198,17 @@ export function ReportBadgeSheet({
                   className="border border-hairline-active bg-obsidian p-2.5 text-xs text-ink outline-none focus:border-amber-signal"
                 />
               </div>
+
+              {/* Confidential Live-Camera Evidence Photo */}
+              {evidenceEnabled && open && (
+                <EvidenceCaptureBox
+                  value={evidence}
+                  onChange={setEvidence}
+                  allowFileUpload={allowFileUpload}
+                  requiredHint={requiredHint}
+                  disabled={submitting}
+                />
+              )}
 
               {/* Offline Proof Flag */}
               <label className="flex cursor-pointer items-center gap-2.5 border border-hairline bg-obsidian px-3 py-2.5 text-xs text-titanium">

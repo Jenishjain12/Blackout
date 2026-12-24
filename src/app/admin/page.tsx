@@ -53,6 +53,7 @@ import { CasterConfigPanel } from '@/components/admin/CasterConfigPanel';
 import { useAuthUser } from '@/hooks/useRealtimeGame';
 import { useServerClock } from '@/hooks/useServerClock';
 import { apiFetch, getIdTokenOrNull, type ApiFetchError } from '@/lib/api-client';
+import { generateSyntheticDemoEvidence } from '@/lib/evidence-image';
 import { getClientAuth } from '@/lib/firebase-client';
 import { cn, formatCountdown, formatTimeIST } from '@/lib/cn';
 import type {
@@ -1900,6 +1901,32 @@ export default function AdminPage() {
                 className="border border-crimson/70 bg-crimson/15 py-3 font-mono text-xs font-semibold uppercase tracking-wider text-crimson-bright hover:bg-crimson hover:text-ink disabled:opacity-40"
               >
                 Fire Tension Cue Burst (2m)
+              </button>
+
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() =>
+                  void runAction('Demo Evidence Report', async () => {
+                    const ev = await generateSyntheticDemoEvidence();
+                    return apiFetch('/api/admin/demo/compliance-evidence', {
+                      method: 'POST',
+                      requireAuth: true,
+                      body: JSON.stringify({
+                        evidence: {
+                          mimeType: ev.mimeType,
+                          base64: ev.base64,
+                          width: ev.width,
+                          height: ev.height,
+                          captureSource: 'DEMO_SYNTHETIC',
+                        },
+                      }),
+                    });
+                  })
+                }
+                className="border border-amber-signal/70 bg-amber-signal/15 py-3 font-mono text-xs font-semibold uppercase tracking-wider text-amber-bright hover:bg-amber-signal hover:text-obsidian disabled:opacity-40"
+              >
+                Demo Photo Report (Synthetic)
               </button>
 
               <button

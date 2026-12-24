@@ -18,6 +18,9 @@ import {
   X,
 } from 'lucide-react';
 import { QrScannerView } from '@/components/QrScannerModal';
+import { EvidenceCaptureBox } from '@/components/EvidenceCaptureBox';
+import { EvidenceLightboxModal } from '@/components/EvidenceLightboxModal';
+import type { CompressedEvidenceResult } from '@/lib/evidence-image';
 import { apiFetch, type ApiFetchError } from '@/lib/api-client';
 import { COMPLIANCE_REASON_LABELS } from '@/lib/constants';
 import { cn, formatTimeIST } from '@/lib/cn';
@@ -89,8 +92,10 @@ export default function MarshalPage() {
   const [flagPlayerId, setFlagPlayerId] = useState('');
   const [flagReason, setFlagReason] = useState<ComplianceReason>('BACK_QR_REMOVED');
   const [flagNote, setFlagNote] = useState('');
+  const [flagEvidence, setFlagEvidence] = useState<CompressedEvidenceResult | null>(null);
   const [flagImmediateWarn, setFlagImmediateWarn] = useState(true);
   const [flagBusy, setFlagBusy] = useState(false);
+  const [marshalLightboxReport, setMarshalLightboxReport] = useState<ComplianceReportView | null>(null);
   const [loading, setLoading] = useState(false);
   const [scannerOpen, setScannerOpen] = useState(false);
   const [toast, setToast] = useState<{ text: string; kind: 'ok' | 'err' } | null>(null);
@@ -210,11 +215,23 @@ export default function MarshalPage() {
             reason: flagReason,
             note: flagNote.trim(),
             issueImmediateWarning: flagImmediateWarn,
+            ...(flagEvidence
+              ? {
+                  evidence: {
+                    mimeType: flagEvidence.mimeType,
+                    base64: flagEvidence.base64,
+                    width: flagEvidence.width,
+                    height: flagEvidence.height,
+                    captureSource: flagEvidence.captureSource,
+                  },
+                }
+              : {}),
           }),
         }
       );
       showToast(res.message);
       setFlagNote('');
+      setFlagEvidence(null);
       setFlagPlayerId('');
       void fetchCompliance();
       void fetchLookup(query);
@@ -376,7 +393,12 @@ export default function MarshalPage() {
     return (
       <main className="flex min-h-screen items-center justify-center bg-obsidian text-titanium">
         <Loader2 className="h-6 w-6 animate-spin" />
-      </main>
+        <EvidenceLightboxModal
+        report={marshalLightboxReport}
+        mode="MARSHAL"
+        onClose={() => setMarshalLightboxReport(null)}
+      />
+    </main>
     );
   }
 
@@ -426,7 +448,12 @@ export default function MarshalPage() {
             ← Back to Entry Gate
           </Link>
         </div>
-      </main>
+        <EvidenceLightboxModal
+        report={marshalLightboxReport}
+        mode="MARSHAL"
+        onClose={() => setMarshalLightboxReport(null)}
+      />
+    </main>
     );
   }
 
@@ -852,6 +879,13 @@ export default function MarshalPage() {
                 className="touch-target border border-hairline-active bg-obsidian px-3 text-xs text-ink"
               />
 
+              <EvidenceCaptureBox
+                value={flagEvidence}
+                onChange={setFlagEvidence}
+                disabled={flagBusy}
+                label="Attach Back-Angle Photo (Optional)"
+              />
+
               <label className="flex items-center gap-2 text-xs text-titanium">
                 <input
                   type="checkbox"
@@ -895,6 +929,16 @@ export default function MarshalPage() {
                     <p className="mt-2 border border-hairline bg-obsidian p-2 text-xs text-ink">
                       {r.note}
                     </p>
+                  )}
+                  {r.hasEvidencePhoto && (
+                    <button
+                      type="button"
+                      onClick={() => setMarshalLightboxReport(r)}
+                      className="touch-target mt-2 inline-flex items-center gap-1.5 border border-amber-signal/70 bg-amber-signal/10 px-3 py-1.5 font-mono text-[10px] font-bold uppercase tracking-wider text-amber-bright"
+                    >
+                      <Camera className="h-3.5 w-3.5" />
+                      View Photo
+                    </button>
                   )}
 
                   {r.status === 'OPEN' && r.accused.badgeStrikes === 0 ? (
@@ -1032,6 +1076,11 @@ export default function MarshalPage() {
           </div>
         </div>
       )}
+      <EvidenceLightboxModal
+        report={marshalLightboxReport}
+        mode="MARSHAL"
+        onClose={() => setMarshalLightboxReport(null)}
+      />
     </main>
   );
 }

@@ -1388,6 +1388,7 @@ export default function PlayPage() {
         onClose={() => setReportSheetOpen(false)}
         sectors={sectors}
         currentSectorId={player.currentSectorId}
+        complianceSettings={gameState?.complianceSettings}
         onSuccess={(msg) => showToast(msg, 'ok')}
       />
 

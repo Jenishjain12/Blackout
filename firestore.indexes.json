@@ -93,6 +93,13 @@
         { "fieldPath": "active", "order": "ASCENDING" },
         { "fieldPath": "type", "order": "ASCENDING" }
       ]
+    },
+    {
+      "collectionGroup": "compliance_evidence",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "sha256Hash", "order": "ASCENDING" }
+      ]
     }
   ],
   "fieldOverrides": []

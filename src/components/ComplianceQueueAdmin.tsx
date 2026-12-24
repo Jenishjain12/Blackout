@@ -5,22 +5,30 @@ import {
   AlertTriangle,
   Bell,
   BellOff,
+  Camera,
   CheckCircle2,
   Loader2,
   RefreshCw,
   ShieldAlert,
+  Trash2,
   UserX,
   Zap,
 } from 'lucide-react';
+import { EvidenceLightboxModal } from '@/components/EvidenceLightboxModal';
 import { apiFetch, type ApiFetchError } from '@/lib/api-client';
 import { cn, formatTimeIST } from '@/lib/cn';
-import type { ComplianceReportView } from '@/types/game';
+import type {
+  ComplianceEvidenceSettings,
+  ComplianceReportView,
+} from '@/types/game';
 
 interface ComplianceCounts {
   all: number;
   open: number;
   warned: number;
   resolved: number;
+  evidencePhotos?: number;
+  evidenceTotalBytes?: number;
 }
 
 interface ComplianceQueueAdminProps {
@@ -40,6 +48,15 @@ export function ComplianceQueueAdmin({
   const [loading, setLoading] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [chimeEnabled, setChimeEnabled] = useState(false); // Defaults muted!
+  const [settings, setSettings] = useState<ComplianceEvidenceSettings>({
+    complianceEvidenceEnabled: true,
+    compliancePhotoRequiredForBackQr: false,
+    complianceAllowFileUpload: false,
+    marshalCanViewEvidencePhotos: true,
+  });
+  const [savingSettings, setSavingSettings] = useState(false);
+  const [purging, setPurging] = useState(false);
+  const [lightboxReport, setLightboxReport] = useState<ComplianceReportView | null>(null);
   const prevOpenRef = useRef<number>(0);
 
   // Per-card options
@@ -71,9 +88,11 @@ export function ComplianceQueueAdmin({
         ok: true;
         reports: ComplianceReportView[];
         counts: ComplianceCounts;
+        complianceSettings?: ComplianceEvidenceSettings;
       }>(`/api/admin/compliance?status=${filter}`, { requireAuth: true });
       setReports(res.reports);
       setCounts(res.counts);
+      if (res.complianceSettings) setSettings(res.complianceSettings);
       onCountsChange?.(res.counts.open);
       if (chimeEnabled && res.counts.open > prevOpenRef.current) {
         playChime();
@@ -139,6 +158,63 @@ export function ComplianceQueueAdmin({
     }
   };
 
+  const updateSetting = async (patch: Partial<ComplianceEvidenceSettings>) => {
+    const next = { ...settings, ...patch };
+    setSettings(next);
+    setSavingSettings(true);
+    try {
+      await apiFetch('/api/admin/compliance/settings', {
+        method: 'POST',
+        requireAuth: true,
+        body: JSON.stringify(patch),
+      });
+      onActionDone('Compliance evidence settings updated.', 'ok');
+    } catch (err) {
+      const e = err as ApiFetchError;
+      onActionDone(e.message || 'Failed to save settings.', 'err');
+    } finally {
+      setSavingSettings(false);
+    }
+  };
+
+  const handleDeletePhoto = async (report: ComplianceReportView) => {
+    if (!window.confirm('Delete this confidential evidence photo permanently? The audit record will stay intact.')) {
+      return;
+    }
+    try {
+      await apiFetch(`/api/admin/compliance/${report.id}/evidence`, {
+        method: 'DELETE',
+        requireAuth: true,
+      });
+      onActionDone('Evidence photo deleted.', 'ok');
+      setLightboxReport(null);
+      await fetchQueue();
+    } catch (err) {
+      const e = err as ApiFetchError;
+      onActionDone(e.message || 'Delete failed.', 'err');
+    }
+  };
+
+  const handlePurgeAllEvidence = async () => {
+    const count = counts.evidencePhotos ?? 0;
+    if (!window.confirm(`Purge ALL ${count} confidential evidence photo(s)?`)) return;
+    if (!window.confirm('FINAL CONFIRMATION: Permanently delete all stored compliance photos while keeping anonymized audit records?')) return;
+    setPurging(true);
+    try {
+      const res = await apiFetch<{ ok: true; message: string }>(
+        '/api/admin/compliance/purge-evidence',
+        { method: 'POST', requireAuth: true }
+      );
+      onActionDone(res.message, 'ok');
+      await fetchQueue();
+    } catch (err) {
+      const e = err as ApiFetchError;
+      onActionDone(e.message || 'Purge failed.', 'err');
+    } finally {
+      setPurging(false);
+    }
+  };
+
   const elapsedLabel = (ts: number) => {
     if (!nowMs || ts > nowMs) return 'just now';
     const secs = Math.floor((nowMs - ts) / 1000);
@@ -198,6 +274,50 @@ export function ComplianceQueueAdmin({
           >
             <RefreshCw className={cn('h-3 w-3', loading && 'animate-spin')} />
             Sync
+          </button>
+        </div>
+      </div>
+
+      {/* Evidence Photo Settings & Post-Event Purge Strip */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border border-hairline bg-graphite p-3">
+        <div className="flex flex-wrap items-center gap-2">
+          {(
+            [
+              ['complianceEvidenceEnabled', 'Photos Enabled'],
+              ['complianceAllowFileUpload', 'Allow File Upload'],
+              ['marshalCanViewEvidencePhotos', 'Marshal Can View'],
+            ] as Array<[keyof ComplianceEvidenceSettings, string]>
+          ).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              disabled={savingSettings}
+              onClick={() => void updateSetting({ [key]: !settings[key] })}
+              className={cn(
+                'border px-2.5 py-1.5 font-mono text-[10px] uppercase tracking-wider',
+                settings[key]
+                  ? 'border-emerald-signal/60 bg-emerald-signal/10 text-emerald-bright'
+                  : 'border-hairline bg-obsidian text-muted'
+              )}
+            >
+              {label}: {settings[key] ? 'ON' : 'OFF'}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex items-center gap-2">
+          <span className="tabular font-mono text-[10px] text-muted">
+            {counts.evidencePhotos ?? 0} PHOTO(S) •{' '}
+            {((counts.evidenceTotalBytes ?? 0) / (1024 * 1024)).toFixed(2)} MB
+          </span>
+          <button
+            type="button"
+            disabled={purging || (counts.evidencePhotos ?? 0) === 0}
+            onClick={() => void handlePurgeAllEvidence()}
+            className="inline-flex items-center gap-1.5 border border-crimson/60 bg-crimson/10 px-3 py-1.5 font-mono text-[10px] font-bold uppercase tracking-wider text-crimson-bright hover:bg-crimson hover:text-ink disabled:opacity-35"
+          >
+            <Trash2 className="h-3 w-3" />
+            {purging ? 'Purging...' : 'Purge All Photos'}
           </button>
         </div>
       </div>
@@ -273,6 +393,21 @@ export function ComplianceQueueAdmin({
                     {r.hasOfflineProof && (
                       <span className="border border-emerald-signal/40 bg-emerald-signal/10 px-2 py-0.5 text-emerald-bright">
                         PROOF READY
+                      </span>
+                    )}
+                    {r.hasEvidencePhoto && (
+                      <button
+                        type="button"
+                        onClick={() => setLightboxReport(r)}
+                        className="inline-flex items-center gap-1 border border-amber-signal bg-amber-signal/20 px-2 py-0.5 font-bold text-amber-bright hover:bg-amber-signal hover:text-obsidian"
+                      >
+                        <Camera className="h-3 w-3" />
+                        VIEW PHOTO
+                      </button>
+                    )}
+                    {r.evidenceDuplicateOfReportId && (
+                      <span className="border border-crimson bg-crimson/20 px-2 py-0.5 font-bold text-crimson-bright">
+                        DUP HASH
                       </span>
                     )}
                   </div>
@@ -457,8 +592,19 @@ export function ComplianceQueueAdmin({
 
       <p className="font-mono text-[10px] text-muted">
         <AlertTriangle className="mr-1 inline h-3 w-3" />
-        Open or warned compliance reports are strictly hidden from `/display` and from the accused player&apos;s `players_private` doc.
+        Open or warned compliance reports and evidence photos are strictly hidden from `/display` and from the accused player&apos;s `players_private` doc.
       </p>
+
+      <EvidenceLightboxModal
+        report={lightboxReport}
+        mode="ADMIN"
+        onClose={() => setLightboxReport(null)}
+        onAdminAction={(rep, action) => {
+          setLightboxReport(null);
+          void resolve(rep, action);
+        }}
+        onDeletePhoto={(rep) => void handleDeletePhoto(rep)}
+      />
     </div>
   );
 }

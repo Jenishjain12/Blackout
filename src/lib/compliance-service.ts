@@ -27,8 +27,15 @@ import {
   getSectorMap,
   writePrivatePlayerInTx,
 } from '@/lib/server-game';
+import {
+  DEFAULT_COMPLIANCE_SETTINGS,
+  validateEvidenceUpload,
+} from '@/lib/evidence-validator';
 import type {
+  AnomalyAlertDoc,
   AuditLogDoc,
+  ComplianceEvidenceDoc,
+  ComplianceEvidencePayload,
   ComplianceHistoryEntry,
   ComplianceReason,
   ComplianceReportDoc,
@@ -57,6 +64,7 @@ export async function createHunterComplianceReport(input: {
   sectorId?: string | null;
   note?: string;
   hasOfflineProof?: boolean;
+  evidence?: ComplianceEvidencePayload;
 }): Promise<ServiceResult<{ reportId: string; message: string }>> {
   const db = getAdminDb();
   const sectorMap = await getSectorMap();
@@ -110,6 +118,37 @@ export async function createHunterComplianceReport(input: {
       return check;
     }
 
+    const complianceCfg = {
+      ...DEFAULT_COMPLIANCE_SETTINGS,
+      ...(gameState.complianceSettings ?? {}),
+    };
+    let validatedEvidence: ReturnType<typeof validateEvidenceUpload> | null = null;
+    let duplicateOfReportId: string | null = null;
+    if (input.evidence) {
+      validatedEvidence = validateEvidenceUpload({
+        evidence: input.evidence,
+        settings: complianceCfg,
+        actorRole: 'PLAYER',
+      });
+      if (!validatedEvidence.ok) {
+        return {
+          ok: false,
+          httpStatus: validatedEvidence.httpStatus,
+          code: validatedEvidence.code,
+          message: validatedEvidence.message,
+        };
+      }
+      const dupSnap = await tx.get(
+        db
+          .collection('compliance_evidence')
+          .where('sha256Hash', '==', validatedEvidence.sha256Hash)
+          .limit(1)
+      );
+      if (!dupSnap.empty) {
+        duplicateOfReportId = dupSnap.docs[0].id;
+      }
+    }
+
     const safeSectorId =
       input.sectorId && sectorMap.has(input.sectorId) ? input.sectorId : null;
     const reportRef = db.collection('compliance_reports').doc();
@@ -126,6 +165,13 @@ export async function createHunterComplianceReport(input: {
       sectorId: safeSectorId,
       note: (input.note || '').trim().slice(0, 280),
       hasOfflineProof: Boolean(input.hasOfflineProof),
+      hasEvidencePhoto: Boolean(validatedEvidence?.ok),
+      evidenceMimeType: validatedEvidence?.ok ? validatedEvidence.mimeType : null,
+      evidenceByteSize: validatedEvidence?.ok ? validatedEvidence.byteSize : null,
+      evidenceCaptureSource: validatedEvidence?.ok ? validatedEvidence.captureSource : null,
+      evidenceSha256Short: validatedEvidence?.ok ? validatedEvidence.sha256Short : null,
+      evidenceDuplicateOfReportId: duplicateOfReportId,
+      evidencePurgedAtMs: null,
       phaseAtReport: gameState.phase,
       status: 'OPEN',
       actionBy: null,
@@ -139,6 +185,43 @@ export async function createHunterComplianceReport(input: {
 
     // --- WRITE PHASE ---
     tx.set(reportRef, report);
+    if (validatedEvidence?.ok) {
+      const evDoc: ComplianceEvidenceDoc = {
+        reportId: report.id,
+        mimeType: validatedEvidence.mimeType,
+        imageBase64: validatedEvidence.imageBase64,
+        byteSize: validatedEvidence.byteSize,
+        width: validatedEvidence.width,
+        height: validatedEvidence.height,
+        sha256Hash: validatedEvidence.sha256Hash,
+        captureSource: validatedEvidence.captureSource,
+        uploadedByRole: 'PLAYER',
+        uploadedById: reporter.playerId,
+        phaseAtUpload: gameState.phase,
+        uploadedAtMs: nowMs,
+        isDemo: report.isDemo,
+      };
+      tx.set(db.collection('compliance_evidence').doc(report.id), evDoc);
+
+      if (duplicateOfReportId) {
+        const alertRef = db.collection('anomaly_alerts').doc();
+        const alert: AnomalyAlertDoc = {
+          id: alertRef.id,
+          type: 'DUPLICATE_COMPLIANCE_PHOTO',
+          severity: 'MEDIUM',
+          status: 'OPEN',
+          playerIds: [reporter.playerId, target!.playerId],
+          playerNames: [reporter.displayName, target!.displayName],
+          summary: `Duplicate compliance evidence photo submitted (matches report ${duplicateOfReportId.slice(0, 8)}).`,
+          metadata: { reportId: report.id, duplicateOfReportId, sha256Short: validatedEvidence.sha256Short },
+          createdAtMs: nowMs,
+          updatedAtMs: nowMs,
+          reviewedBy: null,
+          reviewNote: null,
+        };
+        tx.set(alertRef, alert);
+      }
+    }
     tx.update(reporterRef, {
       lastComplianceReportAtMs: nowMs,
       totalComplianceReportsFiled: (reporter.totalComplianceReportsFiled ?? 0) + 1,
@@ -166,6 +249,10 @@ export async function createHunterComplianceReport(input: {
         reason: input.reason,
         sectorId: safeSectorId,
         hasOfflineProof: Boolean(input.hasOfflineProof),
+        evidenceAttached: Boolean(validatedEvidence?.ok),
+        evidenceByteSize: validatedEvidence?.ok ? validatedEvidence.byteSize : null,
+        evidenceCaptureSource: validatedEvidence?.ok ? validatedEvidence.captureSource : null,
+        duplicateOfReportId,
       },
       timestampMs: nowMs,
     };
@@ -190,6 +277,8 @@ export async function createMarshalSpotFlag(input: {
   note?: string;
   issueImmediateWarning?: boolean;
   adminMessage?: string;
+  evidence?: ComplianceEvidencePayload;
+  allowDemoSynthetic?: boolean;
   actorRole: 'MARSHAL' | 'ADMIN';
   actorId: string;
   actorLabel: string;
@@ -234,6 +323,38 @@ export async function createMarshalSpotFlag(input: {
         httpStatus: 403,
         message: 'Player already has Strike 1. Escalate to Admin for Strike 2 / removal.',
       };
+    }
+
+    const complianceCfg = {
+      ...DEFAULT_COMPLIANCE_SETTINGS,
+      ...(gameState.complianceSettings ?? {}),
+    };
+    let validatedEvidence: ReturnType<typeof validateEvidenceUpload> | null = null;
+    let duplicateOfReportId: string | null = null;
+    if (input.evidence) {
+      validatedEvidence = validateEvidenceUpload({
+        evidence: input.evidence,
+        settings: complianceCfg,
+        actorRole: input.actorRole,
+        allowDemoSynthetic: input.allowDemoSynthetic,
+      });
+      if (!validatedEvidence.ok) {
+        return {
+          ok: false,
+          httpStatus: validatedEvidence.httpStatus,
+          code: validatedEvidence.code,
+          message: validatedEvidence.message,
+        };
+      }
+      const dupSnap = await tx.get(
+        db
+          .collection('compliance_evidence')
+          .where('sha256Hash', '==', validatedEvidence.sha256Hash)
+          .limit(1)
+      );
+      if (!dupSnap.empty) {
+        duplicateOfReportId = dupSnap.docs[0].id;
+      }
     }
 
     const safeSectorId =
@@ -281,17 +402,61 @@ export async function createMarshalSpotFlag(input: {
       sectorId: safeSectorId,
       note: (input.note || '').trim().slice(0, 280),
       hasOfflineProof: true,
+      hasEvidencePhoto: Boolean(validatedEvidence?.ok),
+      evidenceMimeType: validatedEvidence?.ok ? validatedEvidence.mimeType : null,
+      evidenceByteSize: validatedEvidence?.ok ? validatedEvidence.byteSize : null,
+      evidenceCaptureSource: validatedEvidence?.ok ? validatedEvidence.captureSource : null,
+      evidenceSha256Short: validatedEvidence?.ok ? validatedEvidence.sha256Short : null,
+      evidenceDuplicateOfReportId: duplicateOfReportId,
+      evidencePurgedAtMs: null,
       phaseAtReport: gameState.phase,
       status,
       actionBy: input.issueImmediateWarning ? input.actorLabel : null,
       actionNote: input.issueImmediateWarning ? 'Immediate spot warning issued' : null,
       strikeNumberIssued: strikeNumber,
-      isDemo: Boolean(accused.isDemo),
+      isDemo: Boolean(accused.isDemo || input.allowDemoSynthetic),
       createdAtMs: nowMs,
       updatedAtMs: nowMs,
       resolvedAtMs: null,
     };
     tx.set(reportRef, report);
+
+    if (validatedEvidence?.ok) {
+      const evDoc: ComplianceEvidenceDoc = {
+        reportId: report.id,
+        mimeType: validatedEvidence.mimeType,
+        imageBase64: validatedEvidence.imageBase64,
+        byteSize: validatedEvidence.byteSize,
+        width: validatedEvidence.width,
+        height: validatedEvidence.height,
+        sha256Hash: validatedEvidence.sha256Hash,
+        captureSource: validatedEvidence.captureSource,
+        uploadedByRole: input.actorRole,
+        uploadedById: input.actorId,
+        phaseAtUpload: gameState.phase,
+        uploadedAtMs: nowMs,
+        isDemo: report.isDemo,
+      };
+      tx.set(db.collection('compliance_evidence').doc(report.id), evDoc);
+
+      if (duplicateOfReportId) {
+        const alertRef = db.collection('anomaly_alerts').doc();
+        tx.set(alertRef, {
+          id: alertRef.id,
+          type: 'DUPLICATE_COMPLIANCE_PHOTO',
+          severity: 'MEDIUM',
+          status: 'OPEN',
+          playerIds: [accused.playerId],
+          playerNames: [accused.displayName],
+          summary: `Duplicate compliance evidence photo submitted (matches report ${duplicateOfReportId.slice(0, 8)}).`,
+          metadata: { reportId: report.id, duplicateOfReportId, sha256Short: validatedEvidence.sha256Short },
+          createdAtMs: nowMs,
+          updatedAtMs: nowMs,
+          reviewedBy: null,
+          reviewNote: null,
+        } satisfies AnomalyAlertDoc);
+      }
+    }
 
     const auditRef = db.collection('audit_log').doc();
     tx.set(auditRef, {
@@ -308,6 +473,8 @@ export async function createMarshalSpotFlag(input: {
         reason: input.reason,
         strikeNumber,
         sectorId: safeSectorId,
+        evidenceAttached: Boolean(validatedEvidence?.ok),
+        evidenceByteSize: validatedEvidence?.ok ? validatedEvidence.byteSize : null,
       },
       timestampMs: nowMs,
     } satisfies AuditLogDoc);
@@ -1237,6 +1404,15 @@ export async function listComplianceReportViews(options: {
       sectorName: r.sectorId ? sectorMap.get(r.sectorId)?.name ?? null : null,
       note: r.note,
       hasOfflineProof: r.hasOfflineProof,
+      hasEvidencePhoto: Boolean(r.hasEvidencePhoto),
+      evidenceMimeType: r.evidenceMimeType ?? null,
+      evidenceByteSize: r.evidenceByteSize ?? null,
+      evidenceCaptureSource: r.evidenceCaptureSource ?? null,
+      evidenceSha256Short: options.includeReporter ? r.evidenceSha256Short ?? null : null,
+      evidenceDuplicateOfReportId: options.includeReporter
+        ? r.evidenceDuplicateOfReportId ?? null
+        : null,
+      evidencePurgedAtMs: r.evidencePurgedAtMs ?? null,
       phaseAtReport: r.phaseAtReport,
       status: r.status,
       actionBy: r.actionBy,
