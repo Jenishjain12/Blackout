@@ -22,6 +22,13 @@ import {
   handleDualFinalistZoneViolation,
   recordDeduplicatedSafeZoneLowAccAlert,
 } from '@/lib/safe-zone-service';
+import {
+  CACHE_KEYS,
+  getOrLoadCached,
+  invalidateCache,
+  TTL_CONFIG_MS,
+} from '@/lib/ttl-cache';
+import { sweepExpiredYellowZones } from '@/lib/yellow-zone-service';
 import { getLocationStore } from '@/lib/location-store';
 import { recordAnomalyAlert } from '@/lib/anomaly-detector';
 import {
@@ -151,24 +158,42 @@ export function resolveTargetLocationMode(input: {
   };
 }
 
+/**
+ * 25s module-level TTL cached GPS settings (invalidated immediately on Admin save).
+ * Note: Warm serverless instances may lag up to 25s on rare config edits.
+ */
 export async function getOrInitGpsSettings(): Promise<GpsSettingsDoc> {
-  const ref = getAdminDb().collection('gps_settings').doc(GPS_SETTINGS_DOC_ID);
-  const snap = await ref.get();
-  if (snap.exists) {
-    return { ...DEFAULT_GPS_SETTINGS, ...(snap.data() as Partial<GpsSettingsDoc>) } as GpsSettingsDoc;
-  }
-  const initial: GpsSettingsDoc = {
-    ...DEFAULT_GPS_SETTINGS,
-    updatedAtMs: Date.now(),
-  };
-  await ref.set(initial);
-  await gameStateRef().set({ gpsPublicConfig: buildGpsPublicConfig(initial) }, { merge: true });
-  return initial;
+  return getOrLoadCached(CACHE_KEYS.GPS_SETTINGS, TTL_CONFIG_MS, async () => {
+    const ref = getAdminDb().collection('gps_settings').doc(GPS_SETTINGS_DOC_ID);
+    const snap = await ref.get();
+    if (snap.exists) {
+      return { ...DEFAULT_GPS_SETTINGS, ...(snap.data() as Partial<GpsSettingsDoc>) } as GpsSettingsDoc;
+    }
+    const initial: GpsSettingsDoc = {
+      ...DEFAULT_GPS_SETTINGS,
+      updatedAtMs: Date.now(),
+    };
+    await ref.set(initial);
+    await gameStateRef().set({ gpsPublicConfig: buildGpsPublicConfig(initial) }, { merge: true });
+    invalidateCache(CACHE_KEYS.GAME_STATE);
+    return initial;
+  });
 }
 
+/**
+ * 25s module-level TTL cached `geo_zones` (invalidated on zone POST/PATCH/DELETE).
+ */
 export async function getAllGeoZones(): Promise<GeoZoneDoc[]> {
-  const snap = await getAdminDb().collection('geo_zones').get();
-  return snap.docs.map((d) => d.data() as GeoZoneDoc);
+  return getOrLoadCached(CACHE_KEYS.GEO_ZONES, TTL_CONFIG_MS, async () => {
+    const snap = await getAdminDb().collection('geo_zones').get();
+    return snap.docs.map((d) => d.data() as GeoZoneDoc);
+  });
+}
+
+export function invalidateGpsConfigCaches(): void {
+  invalidateCache(CACHE_KEYS.GPS_SETTINGS);
+  invalidateCache(CACHE_KEYS.GEO_ZONES);
+  invalidateCache(CACHE_KEYS.GAME_STATE);
 }
 
 /**
@@ -680,7 +705,23 @@ export async function triggerGlobalRevealAndSweep(input: {
   const db = getAdminDb();
   const nowMs = input.nowMs ?? Date.now();
   const settings = await getOrInitGpsSettings();
-  const gs = await getOrInitGameState();
+  let gs = await getOrInitGameState();
+
+  // Sweep expired Yellow Zone timers sequentially BEFORE freezing reveal snapshot
+  // (safely guarded against PAUSED / LOBBY / HEAD_START / ENDED inside helper)
+  if (TAG_ALLOWED_PHASES.has(gs.phase)) {
+    const yellowRes = await sweepExpiredYellowZones({
+      settings,
+      triggerSource: 'WAVE_REVEAL',
+      actorId: input.actorId,
+      actorLabel: input.actorLabel,
+      nowMs,
+    });
+    if (yellowRes.eliminatedCount > 0) {
+      gs = await getOrInitGameState();
+    }
+  }
+
   const zones = await getAllGeoZones();
   const sectorMap = await getSectorMap();
   const lockedSectorIds = new Set(

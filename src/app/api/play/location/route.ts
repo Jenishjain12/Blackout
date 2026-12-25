@@ -42,7 +42,7 @@ import {
   resolveRedZoneTransition,
 } from '@/lib/gps-service';
 import { recordAnomalyAlert } from '@/lib/anomaly-detector';
-import { getOrInitGameState, getSectorMap } from '@/lib/server-game';
+import { getCachedGameState, getSectorMap } from '@/lib/server-game';
 import { redactForLog } from '@/lib/env';
 import type { PlayerLocationDoc } from '@/types/game';
 
@@ -128,7 +128,7 @@ export async function POST(req: NextRequest) {
   try {
     const [settings, gs, zones, sectorMap, prevLoc] = await Promise.all([
       getOrInitGpsSettings(),
-      getOrInitGameState(),
+      getCachedGameState(),
       getAllGeoZones(),
       getSectorMap(),
       getLocationStore().getPlayerLocation(player.playerId),

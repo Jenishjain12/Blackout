@@ -8,6 +8,7 @@ import {
   buildGpsPublicConfig,
   estimateFestDayGpsWrites,
   getOrInitGpsSettings,
+  invalidateGpsConfigCaches,
 } from '@/lib/gps-service';
 import { gameStateRef, writeAuditLog } from '@/lib/server-game';
 import type { GpsSettingsDoc } from '@/types/game';
@@ -59,6 +60,7 @@ export async function POST(req: Request) {
     },
     { merge: true }
   );
+  invalidateGpsConfigCaches();
 
   await writeAuditLog({
     action: 'GPS_SETTINGS_UPDATED',

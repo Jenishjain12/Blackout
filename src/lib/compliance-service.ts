@@ -60,6 +60,7 @@ export type ServiceResult<T = Record<string, never>> =
  */
 export async function createHunterComplianceReport(input: {
   hunterUid: string;
+  hunterPlayerId?: string;
   reason: ComplianceReason;
   sectorId?: string | null;
   note?: string;
@@ -70,15 +71,18 @@ export async function createHunterComplianceReport(input: {
   const sectorMap = await getSectorMap();
   const nowMs = Date.now();
 
-  const hunterQuery = await db
-    .collection('players_admin')
-    .where('uid', '==', input.hunterUid)
-    .limit(1)
-    .get();
-  if (hunterQuery.empty) {
-    return { ok: false, httpStatus: 404, message: 'Player badge not linked to this device.' };
+  let hunterId = input.hunterPlayerId;
+  if (!hunterId) {
+    const hunterQuery = await db
+      .collection('players_admin')
+      .where('uid', '==', input.hunterUid)
+      .limit(1)
+      .get();
+    if (hunterQuery.empty) {
+      return { ok: false, httpStatus: 404, message: 'Player badge not linked to this device.' };
+    }
+    hunterId = hunterQuery.docs[0].id;
   }
-  const hunterId = hunterQuery.docs[0].id;
 
   return db.runTransaction(async (tx) => {
     // --- READ PHASE ---

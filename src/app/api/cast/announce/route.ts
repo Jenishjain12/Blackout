@@ -13,6 +13,7 @@ import {
   getOrInitGameState,
   writeAuditLog,
 } from '@/lib/server-game';
+import { CACHE_KEYS, invalidateCache } from '@/lib/ttl-cache';
 
 export async function POST(req: NextRequest) {
   const csrf = verifySameOrigin(req);
@@ -75,6 +76,7 @@ export async function POST(req: NextRequest) {
   };
 
   await gameStateRef().set({ announcement, updatedAtMs: nowMs }, { merge: true });
+  invalidateCache(CACHE_KEYS.GAME_STATE);
   await addPublicEvent(
     {
       type: 'ANNOUNCEMENT',

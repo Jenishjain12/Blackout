@@ -5,7 +5,7 @@ import { formatPublicCode } from '@/lib/game-engine';
 import { deterministicFuzzPoint } from '@/lib/geofence';
 import { getLocationStore } from '@/lib/location-store';
 import { getOrInitGpsSettings, resolveTargetLocationMode } from '@/lib/gps-service';
-import { getOrInitGameState, getSectorMap } from '@/lib/server-game';
+import { getCachedGameState, getSectorMap } from '@/lib/server-game';
 import type { PlayerAdminDoc, WaveDoc } from '@/types/game';
 
 const NO_STORE_HEADERS = { 'Cache-Control': 'no-store, private' };
@@ -28,7 +28,7 @@ export async function GET(req: NextRequest) {
 
   const [settings, gs] = await Promise.all([
     getOrInitGpsSettings(),
-    getOrInitGameState(),
+    getCachedGameState(),
   ]);
 
   // Verify authoritative wave doc when game_state claims a wave is active

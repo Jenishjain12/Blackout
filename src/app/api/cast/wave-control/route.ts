@@ -11,6 +11,7 @@ import {
   getOrInitGameState,
   writeAuditLog,
 } from '@/lib/server-game';
+import { CACHE_KEYS, invalidateCache } from '@/lib/ttl-cache';
 import type { WaveDoc } from '@/types/game';
 
 export async function POST(req: NextRequest) {
@@ -112,6 +113,7 @@ export async function POST(req: NextRequest) {
     );
     batch.set(db.collection('cast_state').doc('current'), { lastComputedAtMs: 0 }, { merge: true });
     await batch.commit();
+    invalidateCache(CACHE_KEYS.GAME_STATE);
 
     await addPublicEvent(
       {
@@ -152,6 +154,7 @@ export async function POST(req: NextRequest) {
   );
   batch.set(db.collection('cast_state').doc('current'), { lastComputedAtMs: 0 }, { merge: true });
   await batch.commit();
+  invalidateCache(CACHE_KEYS.GAME_STATE);
 
   await addPublicEvent(
     {

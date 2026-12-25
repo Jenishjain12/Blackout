@@ -3,7 +3,12 @@ import { getAdminDb } from '@/lib/firebase-admin';
 import { verifyAdminAuth } from '@/lib/auth';
 import { verifySameOrigin } from '@/lib/csrf';
 import { adminSectorUpdateSchema } from '@/lib/validation';
-import { addPublicEvent, getOrInitGameState, writeAuditLog } from '@/lib/server-game';
+import {
+  addPublicEvent,
+  getOrInitGameState,
+  invalidateServerGameCaches,
+  writeAuditLog,
+} from '@/lib/server-game';
 import type { SectorDoc } from '@/types/game';
 
 export async function POST(req: Request) {
@@ -62,6 +67,7 @@ export async function POST(req: Request) {
     );
   }
   await batch.commit();
+  invalidateServerGameCaches();
 
   if (statusChanges.length > 0) {
     await addPublicEvent({

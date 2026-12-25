@@ -20,6 +20,7 @@ import {
   getSectorMap,
   writePrivatePlayerInTx,
 } from '@/lib/server-game';
+import { CACHE_KEYS, invalidateCache } from '@/lib/ttl-cache';
 import type {
   AuditLogDoc,
   EliminationMethod,
@@ -155,14 +156,37 @@ export async function executeAtomicTag(
       }
     }
 
-    // Recompute alive count accurately from player docs to prevent drift
-    const allPlayersSnap = await tx.get(db.collection('players_admin'));
-    const allPlayers = allPlayersSnap.docs.map((d) => d.data() as PlayerAdminDoc);
-    const currentAliveCount = allPlayers.filter((p) => p.status === 'ALIVE').length;
+    // Use authoritative `gameState.aliveCount` instead of scanning all 100+ players_admin docs.
+    // Query only top-10 by tagsCount (auto-indexed single field) for leaderboard & Top Hunter,
+    // and check survivors only when near Finale 1v1 / end condition.
+    const currentAliveCount = Math.max(0, gameState.aliveCount ?? 0);
+    const topByTagsSnap = await tx.get(
+      db.collection('players_admin').orderBy('tagsCount', 'desc').limit(10)
+    );
+    const topPlayersById = new Map<string, PlayerAdminDoc>();
+    for (const d of topByTagsSnap.docs) {
+      topPlayersById.set(d.id, d.data() as PlayerAdminDoc);
+    }
+    topPlayersById.set(hunter.playerId, hunter);
+    topPlayersById.set(target.playerId, target);
+    if (inheritedTarget) {
+      topPlayersById.set(inheritedTarget.playerId, inheritedTarget);
+    }
+
+    let resolvedAliveCount = currentAliveCount;
+    if (currentAliveCount <= 3) {
+      const survivorsSnap = await tx.get(
+        db.collection('players_admin').where('status', '==', 'ALIVE').limit(4)
+      );
+      resolvedAliveCount = survivorsSnap.size;
+      for (const d of survivorsSnap.docs) {
+        topPlayersById.set(d.id, d.data() as PlayerAdminDoc);
+      }
+    }
 
     const plan = planTagExecution({
       phase: gameState.phase,
-      aliveCount: currentAliveCount,
+      aliveCount: resolvedAliveCount,
       hunter,
       target,
       method: params.method,
@@ -182,9 +206,11 @@ export async function executeAtomicTag(
     } | null = null;
 
     if (!plan.ok) {
-      // Check if attacker scanned a REVOKED decoy/replaced badge (on target OR any player)
-      const matchedRevoked = allPlayers.some((p) =>
-        isRevokedTokenMatch(params.tokenOrCode, p.revokedTokenHashes)
+      // Check if attacker scanned a REVOKED decoy/replaced badge on the assigned target
+      // (avoids scanning all 100+ players_admin docs inside the transaction)
+      const matchedRevoked = isRevokedTokenMatch(
+        params.tokenOrCode,
+        target.revokedTokenHashes
       );
       if (matchedRevoked) {
         const auditRef = db.collection('audit_log').doc();
@@ -431,15 +457,17 @@ export async function executeAtomicTag(
       } satisfies PublicEventDoc);
     }
 
-    // 5. Recompute counts, leaderboard & winners inside same transaction
-    const nextPlayersList = allPlayers.map((p) => {
-      if (p.playerId === updatedHunter.playerId) return updatedHunter;
-      if (p.playerId === updatedTarget.playerId) return updatedTarget;
-      if (updatedInherited && p.playerId === updatedInherited.playerId) return updatedInherited;
-      return p;
-    });
+    // 5. Recompute counts, leaderboard & winners from the bounded top-10 candidate set
+    topPlayersById.set(updatedHunter.playerId, updatedHunter);
+    topPlayersById.set(updatedTarget.playerId, updatedTarget);
+    if (updatedInherited) {
+      topPlayersById.set(updatedInherited.playerId, updatedInherited);
+    }
+    const nextPlayersList = Array.from(topPlayersById.values());
 
     const winners = computeWinners(nextPlayersList);
+    const championId = plan.gameEnded ? updatedHunter.playerId : winners.winnerPlayerId;
+    const championName = plan.gameEnded ? updatedHunter.displayName : winners.winnerDisplayName;
     const leaderboard = buildLeaderboard(
       nextPlayersList,
       gameState.showLeaderboardNames,
@@ -448,7 +476,7 @@ export async function executeAtomicTag(
 
     const updatedGameState: Partial<GameStatePublic> = {
       phase: plan.newPhase,
-      aliveCount: plan.newAliveCount,
+      aliveCount: Math.max(0, plan.newAliveCount),
       totalEliminations: gameState.totalEliminations + 1,
       leaderboard,
       topHunterPlayerIds: winners.topHunterPlayerIds,
@@ -464,8 +492,8 @@ export async function executeAtomicTag(
             gameEndedAtMs: nowMs,
             phaseStartedAtMs: nowMs,
             phaseEndsAtMs: null,
-            winnerPlayerId: winners.winnerPlayerId,
-            winnerDisplayName: winners.winnerDisplayName,
+            winnerPlayerId: championId,
+            winnerDisplayName: championName,
           }
         : {}),
     };
@@ -560,8 +588,11 @@ export async function executeAtomicTag(
     return { response, anomalyPayload };
   });
 
-  if (txResult.ok && committedAnomalyPayload) {
-    await detectAndPersistTagAnomalies({ ...committedAnomalyPayload, nowMs });
+  if (txResult.ok) {
+    invalidateCache(CACHE_KEYS.GAME_STATE);
+    if (committedAnomalyPayload) {
+      await detectAndPersistTagAnomalies({ ...committedAnomalyPayload, nowMs });
+    }
   }
 
   return txResult;

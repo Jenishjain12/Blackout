@@ -674,6 +674,25 @@ export default function AdminPage() {
         {/* ================= TAB 1: OVERVIEW & PHASE CONTROL ================= */}
         {tab === 'OVERVIEW' && gs && (
           <div className="flex flex-col gap-5">
+            {!gs.campusNatRelaxedIpLimits && (
+              <div className="flex flex-wrap items-center justify-between gap-3 border border-amber-signal bg-amber-signal/10 px-4 py-3 text-xs text-amber-bright">
+                <div className="flex items-center gap-2">
+                  <AlertTriangle className="h-4 w-4 shrink-0" />
+                  <span>
+                    <strong className="font-mono uppercase tracking-wider">Campus NAT Strict:</strong>{' '}
+                    Shared SKIT Wi-Fi IPs may hit claim/tag rate limits during peak check-in. Enable Relaxed NAT mode in Anomalies or set <code className="font-mono">CAMPUS_NAT_RELAXED_IP_LIMITS=&quot;true&quot;</code>.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setTab('ANOMALIES')}
+                  className="shrink-0 border border-amber-signal px-2.5 py-1 font-mono text-[10px] uppercase tracking-wider text-amber-bright hover:bg-amber-signal/20"
+                >
+                  Open Toggle
+                </button>
+              </div>
+            )}
+
             {/* KPI Metrics Row */}
             <div className="grid grid-cols-2 gap-3 md:grid-cols-5">
               {[

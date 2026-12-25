@@ -73,6 +73,11 @@ npm run build
 2. Import into [Vercel](https://vercel.com/).
 3. Paste all variables from `.env.local` into **Project Settings → Environment Variables**.
 4. Deploy!
+   - Optional Mumbai region pin for lowest latency from SKIT Jaipur (create `vercel.json` only if you want to pin the region):
+     ```json
+     { "regions": ["bom1"] }
+     ```
+   - Before Pravah doors open, set `CAMPUS_NAT_RELAXED_IP_LIMITS="true"` and `ALLOW_DEMO_MODE="false"` in Vercel Production Environment Variables.
 5. Add your Vercel domain (`your-app.vercel.app`) to **Firebase Console → Authentication → Settings → Authorized domains**.
 
 ---

@@ -183,9 +183,17 @@ export default function CasterViewPage() {
 
   useEffect(() => {
     if (authState !== 'READY') return;
-    void fetchFeed();
-    const id = setInterval(() => void fetchFeed(), 10_000);
-    return () => clearInterval(id);
+    const pollIfVisible = () => {
+      if (document.visibilityState === 'hidden') return;
+      void fetchFeed();
+    };
+    pollIfVisible();
+    const id = setInterval(pollIfVisible, 10_000);
+    document.addEventListener('visibilitychange', pollIfVisible);
+    return () => {
+      clearInterval(id);
+      document.removeEventListener('visibilitychange', pollIfVisible);
+    };
   }, [authState, fetchFeed]);
 
   const handlePinSubmit = async (e?: React.FormEvent) => {

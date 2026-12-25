@@ -13,6 +13,7 @@ import {
   getOrInitGameState,
   writeAuditLog,
 } from '@/lib/server-game';
+import { CACHE_KEYS, invalidateCache } from '@/lib/ttl-cache';
 import type { CheckpointDoc, PlayerAdminDoc, WaveCheckpointSnapshot, WaveDoc } from '@/types/game';
 
 export async function POST(req: Request) {
@@ -161,6 +162,7 @@ export async function POST(req: Request) {
     );
 
     await batch.commit();
+    invalidateCache(CACHE_KEYS.GAME_STATE);
 
     // Also clear stale pings from prior wave so active wave starts fair
     const clearBatch = db.batch();

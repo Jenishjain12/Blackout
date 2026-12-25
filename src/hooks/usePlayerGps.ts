@@ -1,9 +1,31 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { apiFetch } from '@/lib/api-client';
+import { apiFetch, type ApiFetchError } from '@/lib/api-client';
 import { haversineMeters } from '@/lib/geo-math';
 import type { GpsPublicConfig, PlayerRestrictionInfo } from '@/types/game';
+
+/**
+ * Pure capped exponential backoff with jitter for `/api/play/location`.
+ * Honors server `retryAfterSeconds` when supplied on 429/503 responses.
+ */
+export function computeGpsBackoffDelayMs(input: {
+  attempt: number;
+  retryAfterSeconds?: number | null;
+  randomValue?: number;
+}): number {
+  const rand = input.randomValue ?? Math.random();
+  const safeJitter = Math.max(0, Math.min(1, rand)) * 2_000;
+  if (
+    typeof input.retryAfterSeconds === 'number' &&
+    Number.isFinite(input.retryAfterSeconds) &&
+    input.retryAfterSeconds > 0
+  ) {
+    return Math.min(60_000, Math.round(input.retryAfterSeconds * 1_000)) + Math.round(safeJitter);
+  }
+  const exp = Math.min(60_000, 3_000 * Math.pow(2, Math.max(0, input.attempt)));
+  return Math.round(exp + safeJitter);
+}
 
 export type ClientGpsState =
   | 'IDLE'
@@ -49,6 +71,10 @@ export function usePlayerGps(input: {
   });
 
   const lastUploadRef = useRef<{ lat: number; lng: number; atMs: number } | null>(null);
+  const backoffRef = useRef<{ attempt: number; nextRetryAtMs: number }>({
+    attempt: 0,
+    nextRetryAtMs: 0,
+  });
   const forcedWaveFixDoneRef = useRef(false);
   const uploadIntervalMs = ((gpsConfig?.uploadIntervalSec ?? 60) * 1000);
   const minMoveMeters = gpsConfig?.minMoveMeters ?? 25;
@@ -82,6 +108,7 @@ export function usePlayerGps(input: {
       }));
 
       if (!shouldSend) return;
+      if (!force && nowMs < backoffRef.current.nextRetryAtMs) return;
       lastUploadRef.current = { lat, lng, atMs: nowMs };
 
       try {
@@ -105,6 +132,7 @@ export function usePlayerGps(input: {
           }),
         });
 
+        backoffRef.current = { attempt: 0, nextRetryAtMs: 0 };
         setSnap((curr) => ({
           ...curr,
           state: res.gpsStatus === 'LOW_ACCURACY' ? 'LOW_ACCURACY' : 'OK',
@@ -112,8 +140,27 @@ export function usePlayerGps(input: {
           lastUploadAtMs: nowMs,
         }));
         onRestrictionChange?.(res.isRestricted, res.restriction);
-      } catch {
-        // Silent retry on next fix / throttle window
+      } catch (err) {
+        const apiErr = err as Partial<ApiFetchError> & { retryAfterSeconds?: number };
+        const isTransientOrRateLimit =
+          apiErr?.status === 429 ||
+          apiErr?.status === 503 ||
+          apiErr?.status === 0 ||
+          apiErr?.status === undefined;
+        if (isTransientOrRateLimit) {
+          const delayMs = computeGpsBackoffDelayMs({
+            attempt: backoffRef.current.attempt,
+            retryAfterSeconds:
+              typeof apiErr?.retryAfterSeconds === 'number'
+                ? apiErr.retryAfterSeconds
+                : null,
+          });
+          backoffRef.current = {
+            attempt: Math.min(backoffRef.current.attempt + 1, 6),
+            nextRetryAtMs: nowMs + delayMs,
+          };
+        }
+        // Keep local countdowns / Yellow exit UI responsive while backing off
       }
     },
     [minMoveMeters, onRestrictionChange, uploadIntervalMs]

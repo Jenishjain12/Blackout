@@ -5,7 +5,7 @@ import { verifySameOrigin } from '@/lib/csrf';
 import { readBoundedJson } from '@/lib/http-security';
 import { adminGeoZoneSchema } from '@/lib/validation';
 import { computeBbox } from '@/lib/geofence';
-import { getAllGeoZones } from '@/lib/gps-service';
+import { getAllGeoZones, invalidateGpsConfigCaches } from '@/lib/gps-service';
 import { writeAuditLog } from '@/lib/server-game';
 import type { GeoZoneDoc } from '@/types/game';
 
@@ -56,6 +56,7 @@ export async function POST(req: Request) {
   };
 
   await ref.set(zone);
+  invalidateGpsConfigCaches();
   await writeAuditLog({
     action: 'GEO_ZONE_CREATED',
     actorRole: 'ADMIN',

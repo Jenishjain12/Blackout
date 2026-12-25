@@ -27,6 +27,7 @@ export async function POST(req: NextRequest) {
   try {
     const res = await createHunterComplianceReport({
       hunterUid: auth.user.uid,
+      hunterPlayerId: auth.player.playerId,
       reason: parsed.data.reason,
       sectorId: parsed.data.sectorId ?? null,
       note: parsed.data.note,

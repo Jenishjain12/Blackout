@@ -5,6 +5,7 @@ import { verifySameOrigin } from '@/lib/csrf';
 import { readBoundedJson } from '@/lib/http-security';
 import { adminGeoZonePatchSchema } from '@/lib/validation';
 import { computeBbox } from '@/lib/geofence';
+import { invalidateGpsConfigCaches } from '@/lib/gps-service';
 import { writeAuditLog } from '@/lib/server-game';
 import type { GeoZoneDoc } from '@/types/game';
 
@@ -49,6 +50,7 @@ export async function PATCH(
   };
 
   await ref.set(updated);
+  invalidateGpsConfigCaches();
   await writeAuditLog({
     action: 'GEO_ZONE_UPDATED',
     actorRole: 'ADMIN',
@@ -77,6 +79,7 @@ export async function DELETE(
     return NextResponse.json({ error: 'Zone not found.' }, { status: 404 });
   }
   await ref.delete();
+  invalidateGpsConfigCaches();
   await writeAuditLog({
     action: 'GEO_ZONE_DELETED',
     actorRole: 'ADMIN',

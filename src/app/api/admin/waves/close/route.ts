@@ -18,6 +18,7 @@ import {
   writeAuditLog,
   writePrivatePlayerInTx,
 } from '@/lib/server-game';
+import { CACHE_KEYS, invalidateCache } from '@/lib/ttl-cache';
 import { getOrInitGpsSettings, triggerGlobalRevealAndSweep } from '@/lib/gps-service';
 import { getLocationStore } from '@/lib/location-store';
 import { haversineMeters } from '@/lib/geo-math';
@@ -134,6 +135,7 @@ export async function POST(req: Request) {
         { merge: true }
       );
       await batch.commit();
+      invalidateCache(CACHE_KEYS.GAME_STATE);
 
       await addPublicEvent(
         {
@@ -306,6 +308,7 @@ export async function POST(req: Request) {
     );
 
     await batch.commit();
+    invalidateCache(CACHE_KEYS.GAME_STATE);
 
     // 3. In AUTO_DQ mode, remove 2-wave violators cleanly inside sequential atomic transactions
     let autoDqRemoved = 0;
@@ -436,6 +439,7 @@ export async function POST(req: Request) {
       }
 
       if (autoDqRemoved > 0) {
+        invalidateCache(CACHE_KEYS.GAME_STATE);
         await writeAuditLog({
           action: 'TWO_WAVE_AUTO_DQ',
           actorRole: 'ADMIN',

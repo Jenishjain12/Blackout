@@ -40,7 +40,7 @@ export async function POST(req: Request) {
       getOrInitGameState(),
       getOrInitGpsSettings(),
       db.collection('players_admin').get(),
-      getLocationStore().getAllLiveLocations(),
+      getLocationStore().getAllLiveLocationsWithTrails(),
       getAllGeoZones(),
       db.collection('waves').orderBy('waveNumber', 'asc').get(),
       db.collection('audit_log').orderBy('timestampMs', 'asc').limit(500).get(),

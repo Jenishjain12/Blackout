@@ -10,10 +10,32 @@ import type { PlayerLocationDoc } from '@/types/game';
 
 const COLLECTION = 'player_locations';
 
+export const LIVE_LOCATION_PROJECTION_FIELDS = [
+  'playerId',
+  'lat',
+  'lng',
+  'accuracyMeters',
+  'headingDeg',
+  'speedMps',
+  'clientTimestampMs',
+  'serverUpdatedAtMs',
+  'insideZoneIds',
+  'insideSafeZoneIds',
+  'consecutiveRedZoneHits',
+  'firstEnteredRedZoneAtMs',
+  'consecutiveSafeHits',
+  'lastAccuracyAccepted',
+  'lastDistanceJumpMeters',
+  'lastSpeedMps',
+  'gpsStatus',
+  'isDemo',
+] as const;
+
 export interface LocationStore {
   upsertPlayerLocation(doc: PlayerLocationDoc): Promise<void>;
   getPlayerLocation(playerId: string): Promise<PlayerLocationDoc | null>;
   getAllLiveLocations(): Promise<PlayerLocationDoc[]>;
+  getAllLiveLocationsWithTrails(): Promise<PlayerLocationDoc[]>;
   deleteLocations(playerIds: string[]): Promise<number>;
   purgeAllLocations(maxBatch?: number): Promise<number>;
 }
@@ -29,7 +51,22 @@ export const firestoreLocationStore: LocationStore = {
     return snap.data() as PlayerLocationDoc;
   },
 
+  /**
+   * Lean projection excluding `replayTrail` & `lastReplaySampleAtMs` so live
+   * radar, caster feed, and wave sweeps stay fast and low-egress.
+   */
   async getAllLiveLocations(): Promise<PlayerLocationDoc[]> {
+    const snap = await getAdminDb()
+      .collection(COLLECTION)
+      .select(...LIVE_LOCATION_PROJECTION_FIELDS)
+      .get();
+    return snap.docs.map((d) => d.data() as PlayerLocationDoc);
+  },
+
+  /**
+   * Full docs INCLUDING `replayTrail` — used solely by `/api/admin/replay/compile`.
+   */
+  async getAllLiveLocationsWithTrails(): Promise<PlayerLocationDoc[]> {
     const snap = await getAdminDb().collection(COLLECTION).get();
     return snap.docs.map((d) => d.data() as PlayerLocationDoc);
   },

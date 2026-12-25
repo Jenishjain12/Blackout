@@ -107,9 +107,17 @@ export function ComplianceQueueAdmin({
   }, [filter, chimeEnabled, onCountsChange, onActionDone]);
 
   useEffect(() => {
-    void fetchQueue();
-    const id = setInterval(() => void fetchQueue(), 12_000);
-    return () => clearInterval(id);
+    const pollIfVisible = () => {
+      if (document.visibilityState === 'hidden') return;
+      void fetchQueue();
+    };
+    pollIfVisible();
+    const id = setInterval(pollIfVisible, 12_000);
+    document.addEventListener('visibilitychange', pollIfVisible);
+    return () => {
+      clearInterval(id);
+      document.removeEventListener('visibilitychange', pollIfVisible);
+    };
   }, [fetchQueue]);
 
   const resolve = async (

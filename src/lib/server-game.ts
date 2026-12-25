@@ -19,6 +19,13 @@ import {
   generateRotatingWaveCode,
 } from '@/lib/game-engine';
 import { getInitials } from '@/lib/cn';
+import {
+  CACHE_KEYS,
+  getOrLoadCached,
+  invalidateCache,
+  TTL_CONFIG_MS,
+  TTL_GAME_STATE_MS,
+} from '@/lib/ttl-cache';
 import type {
   AuditLogDoc,
   CheckpointDoc,
@@ -79,6 +86,17 @@ export async function getOrInitGameState(): Promise<GameStatePublic> {
   return initial;
 }
 
+/**
+ * Short-TTL (5s) read-only cached `game_state/current` strictly for
+ * non-transactional hot endpoints (`/api/play/location`, `/api/play/target-location`).
+ * Never use inside Firestore transactions or mutations!
+ */
+export async function getCachedGameState(): Promise<GameStatePublic> {
+  return getOrLoadCached(CACHE_KEYS.GAME_STATE, TTL_GAME_STATE_MS, () =>
+    getOrInitGameState()
+  );
+}
+
 export async function ensureDefaultSectorsAndCheckpoints(): Promise<SectorDoc[]> {
   const db = getAdminDb();
   const sectorsSnap = await db.collection('sectors').get();
@@ -110,12 +128,19 @@ export async function ensureDefaultSectorsAndCheckpoints(): Promise<SectorDoc[]>
 }
 
 export async function getSectorMap(): Promise<Map<string, SectorDoc>> {
-  const sectors = await ensureDefaultSectorsAndCheckpoints();
-  const map = new Map<string, SectorDoc>();
-  for (const s of sectors) {
-    map.set(s.id, s);
-  }
-  return map;
+  return getOrLoadCached(CACHE_KEYS.SECTORS, TTL_CONFIG_MS, async () => {
+    const sectors = await ensureDefaultSectorsAndCheckpoints();
+    const map = new Map<string, SectorDoc>();
+    for (const s of sectors) {
+      map.set(s.id, s);
+    }
+    return map;
+  });
+}
+
+export function invalidateServerGameCaches(): void {
+  invalidateCache(CACHE_KEYS.SECTORS);
+  invalidateCache(CACHE_KEYS.GAME_STATE);
 }
 
 /**
@@ -440,6 +465,7 @@ export async function recomputeAndUpdatePublicState(
   };
 
   await gameStateRef().set(patch, { merge: true });
+  invalidateCache(CACHE_KEYS.GAME_STATE);
   return { ...state, ...patch };
 }
 
