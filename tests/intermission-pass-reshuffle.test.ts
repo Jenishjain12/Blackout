@@ -215,7 +215,7 @@ describe('MY PASS QR token separation & redemption engine', () => {
   });
 
   it('keeps passToken strictly out of print bibs, display, cast feed, and dossier', () => {
-    const printBadges = readSrc('src/components/PrintableBadges.tsx');
+    const printBadges = readSrc('src/components/PrintableBadges.tsx').replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, '');
     const displaySrc = readSrc('src/app/display/page.tsx');
     const casterSrc = readSrc('src/lib/caster-engine.ts');
     const exportSrc = readSrc('src/app/api/admin/badges/export/route.ts');

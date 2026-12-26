@@ -52,6 +52,7 @@ export const disputeRequestSchema = z
       'SAFE_ZONE',
       'SAFE_ZONE_GPS_DRIFT',
       'CONNECTION_OR_GPS_DROP',
+      'PHOTO_TAG_APPEAL',
       'PHYSICAL_CONTACT',
       'ACCIDENTAL_SCAN',
       'OTHER',
@@ -754,5 +755,88 @@ export const adminIntermissionSchema = z
 export const adminReshuffleLoopSchema = z
   .object({
     commitMode: z.enum(['STAGE_FOR_DISPATCH', 'APPLY_NOW']).optional(),
+  })
+  .strict();
+
+// ==============================================================================
+// FREE-FOR-ALL PHOTO-TAG & 1-2s REVIEW DASHBOARD SCHEMAS
+// ==============================================================================
+
+export const reviewerAuthSchema = z
+  .object({
+    pin: z.string().trim().min(4).max(24),
+  })
+  .strict();
+
+export const photoTagSubmitSchema = z
+  .object({
+    claimedTargetPublicCode: z
+      .string()
+      .trim()
+      .toUpperCase()
+      .regex(/^BLK-\d{1,4}$/)
+      .nullable()
+      .optional(),
+    note: z.string().trim().max(160).optional().default(''),
+    clientCapturedAtMs: z.number().finite().positive(),
+    clientGps: z
+      .object({
+        lat: z.number().finite().min(-90).max(90),
+        lng: z.number().finite().min(-180).max(180),
+        accuracyMeters: z.number().finite().min(0).max(500),
+      })
+      .strict()
+      .nullable()
+      .optional(),
+    evidence: z
+      .object({
+        mimeType: z.enum(['image/jpeg', 'image/webp']),
+        base64: z.string().min(32).max(265_000),
+        width: z.number().int().min(32).max(2000),
+        height: z.number().int().min(32).max(2000),
+        captureSource: z.enum(['LIVE_CAMERA', 'FILE_UPLOAD', 'DEMO_SYNTHETIC']),
+      })
+      .strict(),
+  })
+  .strict();
+
+export const photoTagDecisionSchema = z
+  .object({
+    decision: z.enum(['APPROVE', 'REJECT', 'ESCALATE', 'ISSUE_DQ']),
+    resolvedTargetPublicCode: z
+      .string()
+      .trim()
+      .toUpperCase()
+      .regex(/^BLK-\d{1,4}$/)
+      .optional(),
+    rejectReason: z
+      .enum([
+        'BLURRY_OR_UNREADABLE',
+        'NO_BIB_OR_FACE_PROOF',
+        'OUT_OF_RANGE_OR_OBSTRUCTED',
+        'INVALID_ZONE',
+        'TARGET_EXEMPT',
+        'CONTACT_VIOLATION',
+        'STALE_OR_SCREEN_PHOTO',
+        'SUPERSEDED_BY_EARLIER_CAPTURE',
+        'SUPERSEDED_HUNTER_ELIMINATED',
+        'DUPLICATE_SUBMISSION',
+        'OTHER',
+      ])
+      .optional(),
+    dqTargetRole: z.enum(['TARGET', 'HUNTER']).optional(),
+    dqReason: z
+      .enum([
+        'COVERED_BIB',
+        'MASKED_FACE',
+        'VANDALISM',
+        'PRIVACY_VIOLATION',
+        'CONTACT_VIOLATION',
+        'SCREEN_PHOTO_CHEAT',
+        'OTHER',
+      ])
+      .optional(),
+    reviewNote: z.string().trim().max(240).optional().default(''),
+    overrideEarlierConflict: z.boolean().optional().default(false),
   })
   .strict();

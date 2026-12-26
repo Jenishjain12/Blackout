@@ -7,88 +7,72 @@ import { QR_PRINT_OPTIONS } from '@/lib/qr-utils';
 import { cn } from '@/lib/cn';
 import type { PrintableBadgeRecord } from '@/types/game';
 
-interface RenderedBadge extends PrintableBadgeRecord {
-  claimQrDataUrl: string;
-  tagQrDataUrl: string;
-}
-
 interface PrintableBadgesProps {
   badges: PrintableBadgeRecord[];
 }
 
 /**
- * Pure helper verifying back-mounted placard data excludes private claimCode.
+ * Pure helper guaranteeing Dual-Sided Numbered Bibs contain ZERO QR tokens
+ * and ZERO private `claimCode`!
  */
-export function buildBackPlacardView(badge: PrintableBadgeRecord): {
+export function buildDualBibView(badge: PrintableBadgeRecord): {
   publicCode: string;
+  numeral: string;
   displayName: string;
   branch: string;
   year: string;
-  badgeVersion: number;
-  tagQrPayload: string;
-  backupCode: string;
 } {
+  const num = String(badge.badgeNumber).padStart(3, '0');
   return {
-    publicCode: badge.publicCode || `BLK-${String(badge.badgeNumber).padStart(3, '0')}`,
+    publicCode: badge.publicCode || `BLK-${num}`,
+    numeral: num,
     displayName: badge.displayName,
     branch: badge.branch,
     year: badge.year,
-    badgeVersion: badge.badgeVersion ?? 1,
-    tagQrPayload: badge.tagQrPayload,
-    backupCode: badge.backupCode,
   };
 }
 
 /**
- * A4 Print Studio for Back-Mounted QR Placards (Marathon-Bib Style) + Separate Claim Slips:
- *  1. BACK PLACARDS (2 per A4, ~A5 each): ~10–12cm errorCorrectionLevel:'H' QR, public BLK-XXX,
- *     compact 4-digit code pill underneath, 4 safety-pin crosshairs (⊕), ZERO claimCode!
- *  2. FRONT CLAIM SLIPS (8 per A4): 6-char Join Code + Claim QR + micro-rules so players
- *     never peek at their own back placard on check-in day.
+ * Backward-compatible pure view export (zero QR / zero claimCode).
+ */
+export function buildBackPlacardView(badge: PrintableBadgeRecord) {
+  return buildDualBibView(badge);
+}
+
+/**
+ * A4 Print Studio:
+ *  1. DUAL NUMBERED BIBS (1 player pair = FRONT + BACK per A4 sheet — ZERO QR, ZERO claimCode!)
+ *  2. FRONT CLAIM SLIPS (8 per A4 — strictly for initial auditorium check-in claim code; NO passToken!)
  */
 export function PrintableBadges({ badges }: PrintableBadgesProps) {
-  const [rendered, setRendered] = useState<RenderedBadge[]>([]);
+  const [sheetMode, setSheetMode] = useState<'DUAL_BIBS' | 'CLAIM_SLIPS'>('DUAL_BIBS');
+  const [claimQrs, setClaimQrs] = useState<Record<string, string>>({});
   const [generating, setGenerating] = useState(false);
-  const [sheetMode, setSheetMode] = useState<'BACK_BIBS' | 'CLAIM_SLIPS'>('BACK_BIBS');
 
   useEffect(() => {
+    if (sheetMode !== 'CLAIM_SLIPS' || badges.length === 0) return;
     let active = true;
-    const build = async () => {
-      setGenerating(true);
-      const out: RenderedBadge[] = [];
-      for (const b of badges) {
-        const [claimQrDataUrl, tagQrDataUrl] = await Promise.all([
-          QRCode.toDataURL(b.claimQrPayload, {
-            ...QR_PRINT_OPTIONS,
-            width: 240,
-          }),
-          QRCode.toDataURL(b.tagQrPayload, {
-            ...QR_PRINT_OPTIONS,
-            width: 600,
-          }),
-        ]);
-        out.push({ ...b, claimQrDataUrl, tagQrDataUrl });
-      }
-      if (active) {
-        setRendered(out);
-        setGenerating(false);
-      }
-    };
-    if (badges.length > 0) void build();
-    else setRendered([]);
+    setGenerating(true);
+    Promise.all(
+      badges.map(async (b) => [
+        b.playerId,
+        await QRCode.toDataURL(b.claimQrPayload, { ...QR_PRINT_OPTIONS, width: 240 }),
+      ] as const)
+    )
+      .then((entries) => {
+        if (active) setClaimQrs(Object.fromEntries(entries));
+      })
+      .finally(() => {
+        if (active) setGenerating(false);
+      });
     return () => {
       active = false;
     };
-  }, [badges]);
+  }, [badges, sheetMode]);
 
-  const bibPages: RenderedBadge[][] = [];
-  for (let i = 0; i < rendered.length; i += 2) {
-    bibPages.push(rendered.slice(i, i + 2));
-  }
-
-  const slipPages: RenderedBadge[][] = [];
-  for (let i = 0; i < rendered.length; i += 8) {
-    slipPages.push(rendered.slice(i, i + 8));
+  const slipPages: PrintableBadgeRecord[][] = [];
+  for (let i = 0; i < badges.length; i += 8) {
+    slipPages.push(badges.slice(i, i + 8));
   }
 
   return (
@@ -96,22 +80,22 @@ export function PrintableBadges({ badges }: PrintableBadgesProps) {
       <div className="no-print flex flex-wrap items-center justify-between gap-3 border border-hairline bg-graphite p-4">
         <div className="flex flex-col gap-2">
           <p className="font-mono text-xs font-semibold uppercase tracking-[0.16em] text-ink">
-            {sheetMode === 'BACK_BIBS'
-              ? `Back-Mounted QR Placards (${badges.length} • ${bibPages.length} A4 Page${bibPages.length === 1 ? '' : 's'}, 2/page)`
-              : `Front Claim / Check-In Slips (${badges.length} • ${slipPages.length} A4 Page${slipPages.length === 1 ? '' : 's'}, 8/page)`}
+            {sheetMode === 'DUAL_BIBS'
+              ? `Dual-Sided Numbered Bibs (${badges.length} Players • 1 A4 Pair Each: FRONT + BACK • ZERO QR)`
+              : `Check-In Claim Slips (${badges.length} • ${slipPages.length} A4 Page${slipPages.length === 1 ? '' : 's'}, 8/page)`}
           </p>
           <div className="flex gap-2">
             <button
               type="button"
-              onClick={() => setSheetMode('BACK_BIBS')}
+              onClick={() => setSheetMode('DUAL_BIBS')}
               className={cn(
                 'border px-3 py-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider',
-                sheetMode === 'BACK_BIBS'
+                sheetMode === 'DUAL_BIBS'
                   ? 'border-crimson bg-crimson/20 text-ink'
                   : 'border-hairline bg-carbon text-titanium hover:text-ink'
               )}
             >
-              1. Back Placards (2/A4 • A5 Bib)
+              1. Dual Numbered Bibs (Front + Back)
             </button>
             <button
               type="button"
@@ -123,112 +107,89 @@ export function PrintableBadges({ badges }: PrintableBadgesProps) {
                   : 'border-hairline bg-carbon text-titanium hover:text-ink'
               )}
             >
-              2. Front Claim Slips (8/A4)
+              2. Check-In Claim Slips (8/A4)
             </button>
           </div>
         </div>
         <button
           type="button"
-          disabled={generating || rendered.length === 0}
+          disabled={generating || badges.length === 0}
           onClick={() => window.print()}
-          className="touch-target inline-flex items-center gap-2 bg-ink px-4 py-2 font-mono text-xs font-semibold uppercase tracking-wider text-obsidian transition hover:bg-titanium disabled:opacity-40"
+          className="touch-target inline-flex items-center gap-2 bg-ink px-4 py-2 font-mono text-xs font-semibold uppercase tracking-wider text-obsidian hover:bg-titanium disabled:opacity-40"
         >
           <Printer className="h-4 w-4" />
           Print Current Sheet
         </button>
       </div>
 
-      {generating && (
-        <p className="no-print font-mono text-xs text-titanium">
-          Generating high-DPI matte QR placards...
-        </p>
-      )}
-
-      {/* ============ TEMPLATE 1: BACK-MOUNTED A5 QR PLACARDS (2 PER A4) ============ */}
-      {sheetMode === 'BACK_BIBS' && (
+      {/* ============ TEMPLATE 1: PAIRED DUAL-SIDED NUMBERED BIBS ============ */}
+      {sheetMode === 'DUAL_BIBS' && (
         <div className="flex flex-col gap-6">
-          {bibPages.map((pageBibs, pageIdx) => (
-            <div
-              key={pageIdx}
-              className="print-page-break border border-hairline bg-white p-4 text-[#09090B]"
-            >
-              <div className="mb-2 flex items-center justify-between border-b border-black/20 pb-1 font-mono text-[8.5px] uppercase tracking-[0.2em] text-black/60">
-                <span>BLACKOUT // PRAVAH 2027 • SKIT JAIPUR</span>
-                <span>
-                  BACK PLACARD SHEET {pageIdx + 1} / {bibPages.length} — CUT ON SOLID LINE
-                </span>
-              </div>
+          {badges.map((raw) => {
+            const b = buildDualBibView(raw);
+            return (
+              <div
+                key={raw.playerId}
+                className="print-page-break flex flex-col gap-4 border border-hairline bg-white p-4 text-[#09090B]"
+              >
+                {(['FRONT BIB', 'BACK BIB'] as const).map((side) => (
+                  <div
+                    key={side}
+                    className="print-avoid-break relative flex flex-col items-center justify-between border-4 border-black bg-white px-8 py-5"
+                    style={{ height: '132mm' }}
+                  >
+                    {/* 4 Corner Safety-Pin Crosshairs */}
+                    <span className="pointer-events-none absolute left-2 top-2 font-mono text-sm leading-none text-black">
+                      ⊕
+                    </span>
+                    <span className="pointer-events-none absolute right-2 top-2 font-mono text-sm leading-none text-black">
+                      ⊕
+                    </span>
+                    <span className="pointer-events-none absolute bottom-2 left-2 font-mono text-sm leading-none text-black">
+                      ⊕
+                    </span>
+                    <span className="pointer-events-none absolute bottom-2 right-2 font-mono text-sm leading-none text-black">
+                      ⊕
+                    </span>
 
-              <div className="flex flex-col gap-4">
-                {pageBibs.map((raw) => {
-                  const b = buildBackPlacardView(raw);
-                  return (
-                    <div
-                      key={raw.playerId}
-                      className="print-avoid-break relative flex flex-col items-center justify-between border-2 border-black bg-white px-6 py-4"
-                      style={{ height: '130mm' }}
-                    >
-                      {/* 4 Corner Safety-Pin Crosshairs */}
-                      <span className="pointer-events-none absolute left-2 top-2 font-mono text-sm leading-none text-black/60">
-                        ⊕
+                    <div className="flex w-full items-center justify-between border-b-2 border-black pb-2">
+                      <span className="font-mono text-xs font-bold uppercase tracking-[0.22em] text-black">
+                        BLACKOUT // PRAVAH 2027
                       </span>
-                      <span className="pointer-events-none absolute right-2 top-2 font-mono text-sm leading-none text-black/60">
-                        ⊕
+                      <span className="border border-black px-2.5 py-0.5 font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-black">
+                        {side}
                       </span>
-                      <span className="pointer-events-none absolute bottom-2 left-2 font-mono text-sm leading-none text-black/60">
-                        ⊕
-                      </span>
-                      <span className="pointer-events-none absolute bottom-2 right-2 font-mono text-sm leading-none text-black/60">
-                        ⊕
-                      </span>
+                    </div>
 
-                      {/* Header */}
-                      <div className="flex w-full items-center justify-between border-b-2 border-black pb-1.5">
-                        <span className="font-mono text-xs font-bold uppercase tracking-[0.2em] text-black">
-                          BLACKOUT // PRAVAH 2027
-                        </span>
-                        <span className="font-mono text-2xl font-black tracking-tight text-black">
-                          {b.publicCode}
-                          {b.badgeVersion > 1 ? ` v${b.badgeVersion}` : ''}
-                        </span>
-                      </div>
-
-                      {/* Subtle Player Name (for Marshal swap check — zero claimCode!) */}
-                      <p className="mt-1 font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-black/75">
-                        {b.displayName} • {b.branch} {b.year} YR
+                    <div className="flex flex-1 flex-col items-center justify-center">
+                      <p className="font-mono text-2xl font-black tracking-[0.22em] text-black/75">
+                        {b.publicCode}
                       </p>
-
-                      {/* Giant 10–12cm Scannable Back QR */}
-                      <div className="my-2 flex items-center justify-center">
-                        {/* eslint-disable-next-line @next/next/no-img-element */}
-                        <img
-                          src={raw.tagQrDataUrl}
-                          alt={`Back QR for ${b.publicCode}`}
-                          className="border border-black bg-white"
-                          style={{ width: '92mm', height: '92mm', maxWidth: '100%' }}
-                        />
-                      </div>
-
-                      {/* Compact 4-digit fallback code pill underneath */}
-                      <div className="flex w-full items-center justify-center gap-3 border-t border-black/30 pt-2">
-                        <span className="border border-black bg-[#F4F4F5] px-4 py-1 font-mono text-sm font-bold tracking-[0.28em] text-black">
-                          CODE: {b.backupCode}
-                        </span>
-                      </div>
-
-                      <p className="mt-1 text-center font-mono text-[7.5px] uppercase tracking-wider text-black/65">
-                        Print on matte cardstock or use matte lamination (avoid glossy tape over QR). Pin flat to outermost upper back or back of backpack.
+                      <p
+                        className="tabular font-black leading-none tracking-tight text-black"
+                        style={{ fontSize: '128px' }}
+                      >
+                        {b.numeral}
                       </p>
                     </div>
-                  );
-                })}
+
+                    <div className="w-full border-t-2 border-black pt-2 text-center">
+                      <p className="font-mono text-xs font-bold uppercase tracking-[0.16em] text-black">
+                        {b.displayName} • {b.branch} {b.year} YR
+                      </p>
+                      <p className="mt-1 font-mono text-[7.5px] uppercase tracking-wider text-black/70">
+                        Print on matte 250–300 GSM cardstock or matte laminate. Fasten both front and back visibly over outermost layer/backpack.
+                      </p>
+                    </div>
+                  </div>
+                ))}
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
 
-      {/* ============ TEMPLATE 2: COMPACT FRONT CLAIM SLIPS (8 PER A4) ============ */}
+      {/* ============ TEMPLATE 2: POCKET CHECK-IN CLAIM SLIPS ============ */}
       {sheetMode === 'CLAIM_SLIPS' && (
         <div className="flex flex-col gap-6">
           {slipPages.map((pageSlips, pageIdx) => (
@@ -238,11 +199,8 @@ export function PrintableBadges({ badges }: PrintableBadgesProps) {
             >
               <div className="mb-2 flex items-center justify-between border-b border-black/20 pb-1 font-mono text-[8.5px] uppercase tracking-[0.2em] text-black/60">
                 <span>PRIVATE CHECK-IN SLIP — KEEP IN POCKET</span>
-                <span>
-                  SLIP SHEET {pageIdx + 1} / {slipPages.length}
-                </span>
+                <span>SLIP SHEET {pageIdx + 1} / {slipPages.length}</span>
               </div>
-
               <div className="grid grid-cols-2 gap-3">
                 {pageSlips.map((b) => (
                   <div
@@ -252,7 +210,7 @@ export function PrintableBadges({ badges }: PrintableBadgesProps) {
                   >
                     <div className="min-w-0 flex-1">
                       <p className="font-mono text-[8px] font-bold uppercase tracking-[0.16em] text-black/60">
-                        BLACKOUT // FRONT CLAIM SLIP
+                        BLACKOUT // CHECK-IN SLIP
                       </p>
                       <h4 className="mt-1 truncate text-sm font-bold text-black">
                         {b.displayName}
@@ -269,15 +227,17 @@ export function PrintableBadges({ badges }: PrintableBadgesProps) {
                         </p>
                       </div>
                       <p className="mt-1.5 text-[7px] leading-tight text-black/70">
-                        Pin A5 QR flat on upper back or backpack. No running, contact, wall-pinning, or glossy tape.
+                        Before you play: fasten FRONT &amp; BACK bibs visibly. In-app Photo-Tag only (3–10m, zero contact).
                       </p>
                     </div>
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img
-                      src={b.claimQrDataUrl}
-                      alt={`Claim QR for ${b.displayName}`}
-                      className="h-20 w-20 shrink-0 border border-black/30 bg-white p-0.5"
-                    />
+                    {claimQrs[b.playerId] && (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={claimQrs[b.playerId]}
+                        alt={`Claim QR for ${b.displayName}`}
+                        className="h-20 w-20 shrink-0 border border-black/30 bg-white p-0.5"
+                      />
+                    )}
                   </div>
                 ))}
               </div>

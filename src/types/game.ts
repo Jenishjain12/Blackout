@@ -33,7 +33,8 @@ export type EliminationMethod =
   | 'YELLOW_ZONE_TIMEOUT'
   | 'GPS_OFF_TIMEOUT'
   | 'OFFLINE_TIMEOUT'
-  | 'APP_CLOSED_TIMEOUT';
+  | 'APP_CLOSED_TIMEOUT'
+  | 'PHOTO_TAG';
 
 export type AnnouncementLevel = 'INFO' | 'WARNING' | 'CRITICAL';
 
@@ -41,6 +42,7 @@ export type DisputeReason =
   | 'SAFE_ZONE'
   | 'SAFE_ZONE_GPS_DRIFT'
   | 'CONNECTION_OR_GPS_DROP'
+  | 'PHOTO_TAG_APPEAL'
   | 'PHYSICAL_CONTACT'
   | 'ACCIDENTAL_SCAN'
   | 'OTHER';
@@ -93,7 +95,10 @@ export type AnomalyAlertType =
   | 'YELLOW_ZONE_REPEAT_BAIT'
   | 'LIVENESS_REPEAT_FLAP'
   | 'DUPLICATE_PASS_SCAN_ATTEMPT'
-  | 'REVOKED_PASS_SCAN_ATTEMPT';
+  | 'REVOKED_PASS_SCAN_ATTEMPT'
+  | 'PHOTO_TAG_GPS_MISMATCH'
+  | 'PHOTO_TAG_DUPLICATE_HASH'
+  | 'PHOTO_TAG_SPAM_REJECTS';
 
 export type AnomalyAlertStatus = 'OPEN' | 'REVIEWED_OK' | 'ACTION_TAKEN';
 
@@ -321,6 +326,9 @@ export interface GameStatePublic {
   subtitle: string;
   phase: GamePhase;
   previousPhase: GamePhase | null;
+  gameMode?: GameMode;
+  eliminationMode?: EliminationMode;
+  photoTagConfig?: PhotoTagConfig | null;
   pauseMode?: PauseMode | null;
   intermissionState?: IntermissionState | null;
   passConfig?: PassConfig | null;
@@ -531,6 +539,7 @@ export interface GpsSettingsDoc {
   yellowTimerPolicy?: YellowTimerPolicy;
   yellowReentryCooldownSeconds?: number;
   hunterVisibilityMode: HunterVisibilityMode;
+  ffaWaveRadarMode?: FfaWaveRadarMode;
   targetFuzzMeters: number;
   waveRadarRefreshSeconds?: number;
   waveDurationSeconds?: number;
@@ -562,6 +571,7 @@ export interface GpsPublicConfig {
   minMoveMeters: number;
   campusCenter: CampusCenterConfig;
   hunterVisibilityMode: HunterVisibilityMode;
+  ffaWaveRadarMode?: FfaWaveRadarMode;
   targetFuzzMeters: number;
   waveRadarRefreshSeconds?: number;
   waveAlsoShowsAnonymousCrowd?: boolean;
@@ -880,6 +890,13 @@ export interface PlayerPrivateDoc {
   hunterViewTargetHold?: boolean;
   liveness?: PlayerPrivateLivenessView | null;
   pass?: PlayerPrivatePassView | null;
+  myRecentPhotoTags?: PlayerRecentPhotoTagView[];
+  eliminationPhotoTagSummary?: {
+    eliminatedByPublicCode: string | null;
+    eliminatedByName: string | null;
+    serverReceivedAtMs: number;
+    zoneName: string | null;
+  } | null;
   updatedAtMs: number;
 }
 
@@ -961,7 +978,7 @@ export interface DisputeDoc {
 export interface AuditLogDoc {
   logId: string;
   action: string;
-  actorRole: 'PLAYER' | 'MARSHAL' | 'ADMIN' | 'CASTER' | 'SYSTEM';
+  actorRole: 'PLAYER' | 'MARSHAL' | 'ADMIN' | 'CASTER' | 'REVIEWER' | 'DESK' | 'SYSTEM';
   actorId: string;
   actorLabel: string;
   subjectPlayerId?: string | null;
@@ -1331,6 +1348,149 @@ export interface IntermissionState {
   startedAtMs: number;
   stagedLoopReady: boolean;
   stagedSurvivorCount: number | null;
+}
+
+// ==============================================================================
+// FREE-FOR-ALL (`FREE_FOR_ALL`), IN-APP PHOTO-TAG & 1-2s REVIEW DASHBOARD TYPES
+// ==============================================================================
+
+export type GameMode = 'FREE_FOR_ALL' | 'TARGET_LOOP';
+export type EliminationMode = 'PHOTO_TAG' | 'QR_TAG';
+export type FfaWaveRadarMode = 'ANONYMOUS_BLIPS' | 'OFF';
+
+export type PhotoTagStatus =
+  | 'PENDING'
+  | 'APPROVED'
+  | 'REJECTED'
+  | 'ESCALATED'
+  | 'SUPERSEDED'
+  | 'REVERTED_BY_ADMIN'
+  | 'DQ_ISSUED';
+
+export type PhotoTagRejectReason =
+  | 'BLURRY_OR_UNREADABLE'
+  | 'NO_BIB_OR_FACE_PROOF'
+  | 'OUT_OF_RANGE_OR_OBSTRUCTED'
+  | 'INVALID_ZONE'
+  | 'TARGET_EXEMPT'
+  | 'CONTACT_VIOLATION'
+  | 'STALE_OR_SCREEN_PHOTO'
+  | 'SUPERSEDED_BY_EARLIER_CAPTURE'
+  | 'SUPERSEDED_HUNTER_ELIMINATED'
+  | 'DUPLICATE_SUBMISSION'
+  | 'OTHER';
+
+export type PhotoTagDqReason =
+  | 'COVERED_BIB'
+  | 'MASKED_FACE'
+  | 'VANDALISM'
+  | 'PRIVACY_VIOLATION'
+  | 'CONTACT_VIOLATION'
+  | 'SCREEN_PHOTO_CHEAT'
+  | 'OTHER';
+
+export type PhotoTagConflictFlag =
+  | 'MUTUAL_CAPTURE_RACE'
+  | 'MULTI_HUNTER_SAME_TARGET'
+  | 'GPS_CLIENT_SERVER_MISMATCH'
+  | 'HUNTER_IN_INVALID_ZONE'
+  | 'TARGET_IN_SAFE_OR_EXEMPT'
+  | 'DUPLICATE_PHOTO_HASH';
+
+export type PhotoTagReviewerRole = 'ADMIN' | 'MARSHAL' | 'REVIEWER';
+
+export interface PhotoTagConfig {
+  maxPendingPerHunter: number;
+  submitCooldownSeconds: number;
+  conflictWindowSeconds: number;
+  clientServerGpsMismatchMeters: number;
+  reviewLeaseSeconds: number;
+  autoSupersedeLaterPending: boolean;
+  allowReviewerDirectDq: boolean;
+  allowMarshalReview: boolean;
+}
+
+export interface PhotoTagDoc {
+  id: string;
+  hunterPlayerId: string;
+  hunterPublicCode: string;
+  hunterDisplayName: string;
+  claimedTargetPlayerId: string | null;
+  claimedTargetPublicCode: string | null;
+  claimedTargetDisplayName: string | null;
+  resolvedTargetPlayerId: string | null;
+  resolvedTargetPublicCode: string | null;
+  serverReceivedAtMs: number;
+  clientCapturedAtMs: number;
+  phaseAtCapture: GamePhase;
+  roundNumber: number;
+  waveNumberAtCapture: number | null;
+  waveStartedAtMs: number | null;
+  hunterGps: {
+    lat: number | null;
+    lng: number | null;
+    accuracyMeters: number | null;
+    source: 'CLIENT_CAPTURE' | 'SERVER_LAST_FIX' | 'NONE';
+    serverFixDistanceMismatchMeters: number | null;
+    zoneStatus: 'CLEAR' | 'YELLOW_BUFFER' | 'RED_ZONE' | 'SAFE_ZONE' | 'OUTSIDE_BOUNDARY' | 'UNKNOWN';
+    zoneName: string | null;
+  };
+  targetLastKnownZone: {
+    zoneStatus: string;
+    zoneName: string | null;
+    isExempt: boolean;
+    isRestricted: boolean;
+    distanceFromHunterMeters: number | null;
+  } | null;
+  imageMimeType: 'image/jpeg' | 'image/webp';
+  imageByteSize: number;
+  imageWidth: number;
+  imageHeight: number;
+  imageSha256Short: string;
+  duplicateOfPhotoTagId: string | null;
+  status: PhotoTagStatus;
+  rejectReason: PhotoTagRejectReason | null;
+  dqAction: {
+    targetRole: 'TARGET' | 'HUNTER';
+    reason: PhotoTagDqReason;
+    issuedAtMs: number;
+  } | null;
+  conflictFlags: PhotoTagConflictFlag[];
+  relatedConflictTagIds: string[];
+  note: string;
+  lease: {
+    actorId: string;
+    actorRole: PhotoTagReviewerRole;
+    expiresAtMs: number;
+  } | null;
+  reviewedByActorId: string | null;
+  reviewedByRole: string | null;
+  reviewedAtMs: number | null;
+  reviewNote: string | null;
+  evidencePurgedAtMs: number | null;
+  isDemo: boolean;
+}
+
+export interface PhotoTagEvidenceDoc {
+  tagId: string;
+  mimeType: 'image/jpeg' | 'image/webp';
+  imageBase64: string;
+  byteSize: number;
+  width: number;
+  height: number;
+  sha256Hash: string;
+  uploadedByPlayerId: string;
+  uploadedAtMs: number;
+  isDemo: boolean;
+}
+
+export interface PlayerRecentPhotoTagView {
+  id: string;
+  claimedPublicCode: string | null;
+  status: PhotoTagStatus;
+  rejectReasonLabel: string | null;
+  serverReceivedAtMs: number;
+  reviewedAtMs: number | null;
 }
 
 export type CasterCueCategory =

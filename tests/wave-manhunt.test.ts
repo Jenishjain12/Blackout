@@ -129,9 +129,11 @@ describe('Wave-Only Manhunt Radar & Back-Mounted QR Placards', () => {
     };
     const back = buildBackPlacardView(record);
     expect(back.publicCode).toBe('BLK-042');
-    expect(back.backupCode).toBe('4829');
+    expect(back.numeral).toBe('042');
     expect(Object.keys(back)).not.toContain('joinCode');
     expect(Object.keys(back)).not.toContain('claimQrPayload');
+    expect(Object.keys(back)).not.toContain('tagQrPayload');
+    expect(Object.keys(back)).not.toContain('backupCode');
     expect(JSON.stringify(back)).not.toContain('SECRET');
   });
 

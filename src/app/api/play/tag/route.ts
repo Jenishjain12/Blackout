@@ -46,6 +46,18 @@ export async function POST(req: NextRequest) {
   const bodyRes = await readBoundedJson(req);
   if (!bodyRes.ok) return bodyRes.response;
 
+  // Enforce FREE_FOR_ALL PHOTO_TAG mode: QR elimination is retired (`410 GONE`)
+  const modeCheckGs = await getOrInitGameState();
+  if ((modeCheckGs.eliminationMode ?? 'PHOTO_TAG') === 'PHOTO_TAG') {
+    return NextResponse.json(
+      {
+        error: 'QR elimination is disabled — use In-App Photo-Tag.',
+        code: 'PHOTO_TAG_MODE_ACTIVE',
+      },
+      { status: 410 }
+    );
+  }
+
   const parsed = tagRequestSchema.safeParse(bodyRes.body);
   if (!parsed.success) {
     return NextResponse.json(

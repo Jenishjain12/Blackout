@@ -194,7 +194,21 @@ node -e "console.log(require('crypto').createHash('sha256').update('YOUR_6_DIGIT
 2. **Backfill Pre-Existing Roster Players:**
    Open `/admin` → **Passes & Rations** → click **Backfill Missing Pass Tokens** (idempotent). New imports, late joins, and demo seeds generate `passToken` automatically.
 3. **Never Print Pass QRs:** `BLK:PASS:` tokens live exclusively inside `/play` → **MY PASS** — never on A5 back bibs or Pocket Claim Slips.
-4. **Intermission & Round 2 Flow:** Open `/admin` → **Overview** → **Enter Intermission (R1 → Break)** → optionally **Reshuffle Fresh Round 2 Loop** (stages sealed contracts) → **Start Round 2 Dispatch** when Gyanmandir doors open.
+4. **Intermission & Round 2 Flow:** Open `/admin` → **Overview** → **Enter Intermission (R1 → Break)** → optionally **Reshuffle Fresh Round 2 Loop** (in `TARGET_LOOP` mode) or **Prep Round 2 Fresh Scatter** (in `FREE_FOR_ALL` mode) → **Start Round 2 Dispatch** when Gyanmandir doors open.
+
+---
+
+## 11. Free-For-All Photo-Tag & 1–2s Review Desk (`/marshal/reviews`)
+
+1. **Optional `REVIEWER_PIN_HASH` (Least-Privilege Photo Reviewer Role):**
+   ```bash
+   node -e "console.log(require('crypto').createHash('sha256').update('YOUR_REVIEWER_PIN').digest('hex'))"
+   ```
+   Set `REVIEWER_PIN_HASH` in Vercel Environment Variables to let dedicated photo verification volunteers sign in at `/marshal/reviews` without Admin/Marshal privileges.
+2. **Keyboard Shortcuts on Review Desk:**
+   `A` Approve • `R` Reject (`1–4` quick reasons) • `E` Escalate • `D` DQ (Admin) • `Z` 2× Zoom • `J`/`K` Next/Prev.
+3. **Dual-Sided Numbered Bibs:** Print under `/admin` → **Print Studio** → **1. Dual Numbered Bibs (Front + Back)** on matte 250–300 GSM cardstock (zero QR, zero `claimCode`).
+4. **Post-Event Privacy Purge:** Call `POST /api/admin/photo-tags/purge-evidence` (Admin) after Pravah 2027 ends to delete raw image blobs while preserving metadata and audit logs.
 
 ---
 

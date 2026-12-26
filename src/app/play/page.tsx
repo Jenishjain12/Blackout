@@ -42,6 +42,7 @@ import { SensoryControlSheet } from '@/components/SensoryControlSheet';
 import { YellowZoneEscapeBanner } from '@/components/YellowZoneEscapeBanner';
 import { LivenessRecoveryBanner } from '@/components/LivenessRecoveryBanner';
 import { MyPassCard } from '@/components/MyPassCard';
+import { PhotoTagCaptureModal } from '@/components/PhotoTagCaptureModal';
 import {
   useAuthUser,
   useOnlineStatus,
@@ -77,6 +78,9 @@ export default function PlayPage() {
   const [sensoryOpen, setSensoryOpen] = useState(false);
 
   const [hudView, setHudView] = useState<'TARGET' | 'RADAR' | 'PASS'>('TARGET');
+  const [photoModalOpen, setPhotoModalOpen] = useState(false);
+  const [photoCooldownUntilMs, setPhotoCooldownUntilMs] = useState(0);
+  const isFfaPhotoMode = (gameState?.eliminationMode ?? 'PHOTO_TAG') === 'PHOTO_TAG';
   const [drawerMode, setDrawerMode] = useState<'TAG' | 'CHECKPOINT' | null>(null);
   const [safeZonesOpen, setSafeZonesOpen] = useState(false);
   const [reportSheetOpen, setReportSheetOpen] = useState(false);
@@ -1058,16 +1062,107 @@ export default function PlayPage() {
                 </div>
               ) : (
                 <>
-                  {(player.hunterViewTargetHold || targetLoc?.isOnHold) && (
-                    <div className="border border-amber-signal bg-amber-signal/15 px-3 py-2 text-center font-mono text-[10px] font-bold uppercase tracking-wider text-amber-bright">
-                      TARGET ON HOLD — EVENT CONTROL
-                    </div>
+                  {isFfaPhotoMode ? (
+                    <section className="border border-hairline bg-graphite p-5">
+                      <div className="flex items-center justify-between border-b border-hairline pb-3">
+                        <span className="font-mono text-[10px] font-bold uppercase tracking-[0.2em] text-crimson-bright">
+                          FREE-FOR-ALL STATUS
+                        </span>
+                        <span className="border border-emerald-signal/50 bg-emerald-signal/10 px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-emerald-bright">
+                          {player.status}
+                        </span>
+                      </div>
+                      <div className="mt-4 text-center">
+                        <p className="tabular font-mono text-4xl font-black tracking-[0.16em] text-ink">
+                          {player.publicCode || `BLK-${String(player.badgeNumber).padStart(3, '0')}`}
+                        </p>
+                        <p className="mt-1 font-mono text-[10px] uppercase tracking-wider text-muted">
+                          Every alive operative is fair game • 3–10m photo-tag • Zero contact
+                        </p>
+                      </div>
+                      <div className="mt-4 grid grid-cols-2 gap-3 border-t border-hairline pt-3 text-center">
+                        <div>
+                          <p className="font-mono text-[9px] uppercase text-muted">ELIMINATIONS</p>
+                          <p className="tabular font-mono text-2xl font-bold text-amber-bright">
+                            {player.tagsCount}
+                          </p>
+                        </div>
+                        <div className="border-l border-hairline">
+                          <p className="font-mono text-[9px] uppercase text-muted">ALIVE LEFT</p>
+                          <p className="tabular font-mono text-2xl font-bold text-emerald-bright">
+                            {gameState?.aliveCount ?? 0}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="mt-3 flex items-center justify-between border-t border-hairline pt-3 text-[11px]">
+                        <button
+                          type="button"
+                          onClick={() => setDrawerMode('CHECKPOINT')}
+                          className="font-mono text-[10px] uppercase tracking-wider text-titanium underline hover:text-ink"
+                        >
+                          Scan Checkpoint QR
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setReportSheetOpen(true)}
+                          className="font-mono text-[10px] uppercase tracking-wider text-amber-bright underline"
+                        >
+                          Report Violation
+                        </button>
+                      </div>
+
+                      {/* Live My Recent Captures strip */}
+                      {player.myRecentPhotoTags && player.myRecentPhotoTags.length > 0 && (
+                        <div className="mt-3 border-t border-hairline pt-3">
+                          <p className="mb-1.5 font-mono text-[9px] uppercase tracking-[0.16em] text-muted">
+                            My Recent Captures
+                          </p>
+                          <div className="flex flex-col gap-1">
+                            {player.myRecentPhotoTags.slice(0, 4).map((c) => (
+                              <div
+                                key={c.id}
+                                className="flex items-center justify-between bg-obsidian px-2.5 py-1.5 font-mono text-[10px]"
+                              >
+                                <span className="text-ink">
+                                  {c.claimedPublicCode || 'FACE/OUTFIT'}
+                                </span>
+                                <span
+                                  className={cn(
+                                    'font-bold uppercase',
+                                    c.status === 'APPROVED'
+                                      ? 'text-emerald-bright'
+                                      : c.status === 'PENDING' || c.status === 'ESCALATED'
+                                        ? 'text-amber-bright'
+                                        : 'text-muted'
+                                  )}
+                                >
+                                  {c.status === 'APPROVED'
+                                    ? 'APPROVED +1'
+                                    : c.status === 'REJECTED'
+                                      ? `REJECTED: ${c.rejectReasonLabel || ''}`
+                                      : c.status}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </section>
+                  ) : (
+                    <>
+                      {(player.hunterViewTargetHold || targetLoc?.isOnHold) && (
+                        <div className="border border-amber-signal bg-amber-signal/15 px-3 py-2 text-center font-mono text-[10px] font-bold uppercase tracking-wider text-amber-bright">
+                          TARGET ON HOLD — EVENT CONTROL
+                        </div>
+                      )}
+                      <TargetCard
+                        target={player.target}
+                        onReportBadge={() => setReportSheetOpen(true)}
+                        reportDisabledReason={reportDisabledReason}
+                      />
+                    </>
                   )}
-                  <TargetCard
-                    target={player.target}
-                    onReportBadge={() => setReportSheetOpen(true)}
-                    reportDisabledReason={reportDisabledReason}
-                  />
 
                   {/* Compact Interactive Campus Sector Schematic */}
                   <div className="flex flex-col gap-2">
@@ -1284,12 +1379,23 @@ export default function PlayPage() {
           <div className="mx-auto grid w-full max-w-lg grid-cols-[1fr_auto] gap-2.5">
             <button
               type="button"
-              disabled={phase === 'HEAD_START' || phase === 'PAUSED'}
-              onClick={() => setDrawerMode('TAG')}
+              disabled={
+                phase === 'HEAD_START' ||
+                phase === 'PAUSED' ||
+                (isFfaPhotoMode && photoCooldownUntilMs > nowMs)
+              }
+              onClick={() => {
+                if (isFfaPhotoMode) setPhotoModalOpen(true);
+                else setDrawerMode('TAG');
+              }}
               className="touch-target flex items-center justify-center gap-2 bg-crimson px-4 py-3.5 font-mono text-xs font-semibold uppercase tracking-[0.18em] text-ink transition hover:bg-crimson-bright disabled:cursor-not-allowed disabled:opacity-40"
             >
               <ScanLine className="h-4 w-4" />
-              Eliminate Target
+              {isFfaPhotoMode
+                ? photoCooldownUntilMs > nowMs
+                  ? `Cooldown ${Math.ceil((photoCooldownUntilMs - nowMs) / 1000)}s`
+                  : 'Capture Photo-Tag'
+                : 'Eliminate Target'}
             </button>
 
             <button
@@ -1344,6 +1450,17 @@ export default function PlayPage() {
           </motion.div>
         )}
       </AnimatePresence>
+
+      {/* Live Camera-Only Photo-Tag Capture Modal */}
+      <PhotoTagCaptureModal
+        open={photoModalOpen}
+        onClose={() => setPhotoModalOpen(false)}
+        gps={{ lat: gps.lat, lng: gps.lng, accuracyMeters: gps.accuracyMeters }}
+        onSubmitted={(msg, cd) => {
+          setPhotoCooldownUntilMs(Date.now() + cd * 1000);
+          showToast(msg, 'ok');
+        }}
+      />
 
       {/* Scanner / Backup Code Drawer */}
       <EliminationDrawer
@@ -1446,6 +1563,7 @@ export default function PlayPage() {
                 >
                   <option value="SAFE_ZONE_GPS_DRIFT">False Safe Zone GPS Drift</option>
                   <option value="CONNECTION_OR_GPS_DROP">Connection / GPS Drop</option>
+                  <option value="PHOTO_TAG_APPEAL">Photo-Tag Appeal</option>
                   <option value="SAFE_ZONE">Tagged inside Safe Zone</option>
                   <option value="PHYSICAL_CONTACT">Running / physical contact</option>
                   <option value="ACCIDENTAL_SCAN">Accidental / invalid scan</option>

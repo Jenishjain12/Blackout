@@ -5,13 +5,13 @@ import { Printer } from 'lucide-react';
 const RULES = [
   {
     num: '01',
-    title: 'Back QR Placement (A5 Placard)',
-    text: 'Wear your A5 BLACKOUT QR placard flat and unobstructed on your outermost upper back — if carrying a backpack, pin it to the back of the backpack with all 4 safety pins. Loose jackets, hair, or slung bags must not cover the QR.',
+    title: 'Dual-Sided Numbered Bibs (Front & Back)',
+    text: 'Fasten BOTH your FRONT and BACK matte numbered bibs (BLK-001–BLK-120) flat and unobstructed over your outermost layer or backpack using all 4 safety pins. Covering bibs, wearing masks to hide identity, or damaging bibs carries instant DQ.',
   },
   {
     num: '02',
-    title: 'No Wall-Camping or Blocking',
-    text: 'Deliberately pressing your back flat against walls, pillars, or trees to hide your QR — or having friends stand behind you to block — counts as a Compliance Violation (Strike → Removal).',
+    title: 'Free-For-All Photo-Tag (3–10m, Zero Contact)',
+    text: 'Every active player can eliminate any other active player using the live in-app camera (~3–10m range). Gallery uploads are blocked. No grabbing, running in corridors, or physical contact. All captures are timestamped by the server and verified by the Review Desk.',
   },
   {
     num: '03',

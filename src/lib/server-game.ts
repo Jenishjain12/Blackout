@@ -48,6 +48,8 @@ export function defaultGameState(nowMs = Date.now()): GameStatePublic {
     subtitle: 'SKIT JAIPUR • STEALTH ELIMINATION',
     phase: 'LOBBY',
     previousPhase: null,
+    gameMode: 'FREE_FOR_ALL',
+    eliminationMode: 'PHOTO_TAG',
     phaseStartedAtMs: nowMs,
     phaseEndsAtMs: null,
     gameStartedAtMs: null,

@@ -91,6 +91,20 @@ export async function POST(req: Request) {
     for (const pr of demoPassRedsSnap.docs) {
       batch.delete(pr.ref);
     }
+    const demoPhotoTagsSnap = await db
+      .collection('photo_tags')
+      .where('isDemo', '==', true)
+      .get();
+    for (const pt of demoPhotoTagsSnap.docs) {
+      batch.delete(pt.ref);
+    }
+    const demoPhotoEvSnap = await db
+      .collection('photo_tag_evidence')
+      .where('isDemo', '==', true)
+      .get();
+    for (const pe of demoPhotoEvSnap.docs) {
+      batch.delete(pe.ref);
+    }
     batch.delete(db.collection('awards_summary').doc('current'));
     const replayMetaSnap = await db.collection('replay_compiled').doc('meta').get();
     if (replayMetaSnap.exists && replayMetaSnap.data()?.isDemo === true) {

@@ -178,15 +178,28 @@ export function IntermissionControlCard({
 
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void handleReshuffle()}
-                className="touch-target inline-flex items-center gap-1.5 border border-ink bg-carbon px-4 py-2 font-mono text-[10px] font-bold uppercase tracking-wider text-ink hover:bg-ink hover:text-obsidian"
-              >
-                <Shuffle className="h-3.5 w-3.5" />
-                Reshuffle Fresh Round 2 Loop
-              </button>
+              {gameState.gameMode === 'FREE_FOR_ALL' ? (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() =>
+                    onToast('Round 2 scatter ready — no loop reshuffle needed in Free-For-All mode.', 'ok')
+                  }
+                  className="touch-target inline-flex items-center gap-1.5 border border-emerald-signal/60 bg-emerald-signal/10 px-4 py-2 font-mono text-[10px] font-bold uppercase tracking-wider text-emerald-bright"
+                >
+                  Prep Round 2 Fresh Scatter
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleReshuffle()}
+                  className="touch-target inline-flex items-center gap-1.5 border border-ink bg-carbon px-4 py-2 font-mono text-[10px] font-bold uppercase tracking-wider text-ink hover:bg-ink hover:text-obsidian"
+                >
+                  <Shuffle className="h-3.5 w-3.5" />
+                  Reshuffle Fresh Round 2 Loop
+                </button>
+              )}
               {intermission?.stagedLoopReady && (
                 <span className="border border-emerald-signal bg-emerald-signal/15 px-2.5 py-1.5 font-mono text-[10px] font-bold uppercase text-emerald-bright">
                   ROUND 2 LOOP: STAGED ({intermission.stagedSurvivorCount ?? gameState.aliveCount} SURVIVORS)

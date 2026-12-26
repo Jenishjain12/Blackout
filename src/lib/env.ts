@@ -86,6 +86,16 @@ export function getPassDeskPinHash(): string | null {
 }
 
 /**
+ * Optional least-privilege Photo Verification Desk PIN hash (SHA-256 hex digest).
+ * Does NOT crash boot if unset — `/api/review/auth` returns `503 REVIEWER_PIN_NOT_CONFIGURED`.
+ */
+export function getReviewerPinHash(): string | null {
+  const hash = process.env.REVIEWER_PIN_HASH?.trim().toLowerCase() || '';
+  if (hash && /^[0-9a-f]{64}$/.test(hash)) return hash;
+  return null;
+}
+
+/**
  * Redacts sensitive tokens/secrets before printing errors to server logs.
  */
 export function redactForLog(input: unknown): string {

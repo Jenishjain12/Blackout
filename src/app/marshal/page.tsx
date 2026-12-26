@@ -477,6 +477,12 @@ export default function MarshalPage() {
         </div>
         <div className="flex items-center gap-2">
           <Link
+            href="/marshal/reviews"
+            className="touch-target flex items-center gap-1.5 border border-crimson/60 bg-crimson/15 px-3 font-mono text-[10px] font-bold uppercase tracking-wider text-crimson-bright"
+          >
+            Photo Review
+          </Link>
+          <Link
             href="/marshal/passes"
             className="touch-target flex items-center gap-1.5 border border-amber-signal/60 bg-amber-signal/10 px-3 font-mono text-[10px] font-bold uppercase tracking-wider text-amber-bright"
           >

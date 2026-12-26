@@ -52,6 +52,7 @@ import { ReplayStudioAdmin } from '@/components/admin/ReplayStudioAdmin';
 import { CasterConfigPanel } from '@/components/admin/CasterConfigPanel';
 import { PassesAdminPanel } from '@/components/admin/PassesAdminPanel';
 import { IntermissionControlCard } from '@/components/admin/IntermissionControlCard';
+import { PhotoReviewDashboard } from '@/components/admin/PhotoReviewDashboard';
 import { useAuthUser } from '@/hooks/useRealtimeGame';
 import { useServerClock } from '@/hooks/useServerClock';
 import { apiFetch, getIdTokenOrNull, type ApiFetchError } from '@/lib/api-client';
@@ -85,6 +86,7 @@ type AdminTab =
   | 'DISPUTES'
   | 'AWARDS'
   | 'REPLAY'
+  | 'PHOTO_REVIEW'
   | 'PASSES'
   | 'PRINT'
   | 'DEMO';
@@ -586,6 +588,7 @@ export default function AdminPage() {
               { id: 'DISPUTES', label: `Disputes (${openDisputesCount})`, icon: Flag },
               { id: 'AWARDS', label: 'Awards', icon: Award },
               { id: 'REPLAY', label: 'Replay Studio', icon: Film },
+              { id: 'PHOTO_REVIEW', label: 'Photo Review', icon: ShieldAlert },
               { id: 'PASSES', label: 'Passes & Rations', icon: Layers },
               { id: 'PRINT', label: 'Print Studio', icon: Printer },
               { id: 'DEMO', label: 'Demo Mode', icon: Sparkles },
@@ -672,6 +675,10 @@ export default function AdminPage() {
         )}
 
         {tab === 'PASSES' && <PassesAdminPanel onToast={showToast} />}
+
+        {tab === 'PHOTO_REVIEW' && (
+          <PhotoReviewDashboard requireAdminAuth onToast={showToast} />
+        )}
 
         {tab === 'ZONES' && (
           <ZonesGpsAdmin sectors={data?.sectors ?? []} onToast={showToast} />
@@ -2065,6 +2072,31 @@ export default function AdminPage() {
               className="w-full border border-amber-signal bg-amber-signal/15 py-2.5 font-mono text-[10px] font-bold uppercase tracking-wider text-amber-bright hover:bg-amber-signal hover:text-obsidian disabled:opacity-40"
             >
               Demo: Start Intermission + Stage R2
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() =>
+                void runAction('Seed 5 Demo Photo-Tags', async () => {
+                  const ev = await generateSyntheticDemoEvidence();
+                  return apiFetch('/api/admin/demo/photo-tags', {
+                    method: 'POST',
+                    requireAuth: true,
+                    body: JSON.stringify({
+                      evidence: {
+                        mimeType: ev.mimeType,
+                        base64: ev.base64,
+                        width: ev.width,
+                        height: ev.height,
+                        captureSource: 'DEMO_SYNTHETIC',
+                      },
+                    }),
+                  });
+                })
+              }
+              className="w-full border border-crimson bg-crimson/15 py-2.5 font-mono text-[10px] font-bold uppercase tracking-wider text-crimson-bright hover:bg-crimson hover:text-ink disabled:opacity-40"
+            >
+              Demo: Seed 5 Photo-Tags (Incl. Mutual Race!)
             </button>
 
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">

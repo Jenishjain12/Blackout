@@ -6,7 +6,12 @@ import {
   DEVICE_SESSION_COOKIE_NAME,
   MARSHAL_COOKIE_NAME,
 } from '@/lib/constants';
-import { getPassDeskPinHash, getSessionSigningSecret, isAppCheckEnforced } from '@/lib/env';
+import {
+  getPassDeskPinHash,
+  getReviewerPinHash,
+  getSessionSigningSecret,
+  isAppCheckEnforced,
+} from '@/lib/env';
 import { timingSafeEqualStr } from '@/lib/game-engine';
 import type { PlayerAdminDoc } from '@/types/game';
 
@@ -569,6 +574,118 @@ export async function verifyPassActorAuth(
     ok: false,
     response: NextResponse.json(
       { error: 'Pass Desk PIN, Marshal PIN, or Admin authentication required.' },
+      { status: 401 }
+    ),
+  };
+}
+
+// ==============================================================================
+// LEAST-PRIVILEGE PHOTO REVIEWER ROLE (`/marshal/reviews` & `/api/review/**`)
+// REVIEWER cookies receive 403 on `/api/admin/**`, `/api/play/**`, `/api/passes/**`!
+// ==============================================================================
+
+export const REVIEWER_COOKIE_NAME = 'blackout_reviewer_session';
+
+export interface ReviewerSession {
+  role: 'REVIEWER';
+  issuedAtMs: number;
+  expiresAtMs: number;
+}
+
+export function verifyReviewerPin(candidatePin: string): {
+  configured: boolean;
+  valid: boolean;
+} {
+  const expectedHash = getReviewerPinHash();
+  if (!expectedHash) {
+    return { configured: false, valid: false };
+  }
+  const candidateHash = crypto.createHash('sha256').update(candidatePin.trim()).digest('hex');
+  return { configured: true, valid: timingSafeEqualStr(candidateHash, expectedHash) };
+}
+
+export function signReviewerSession(): string {
+  const nowMs = Date.now();
+  const payload: ReviewerSession = {
+    role: 'REVIEWER',
+    issuedAtMs: nowMs,
+    expiresAtMs: nowMs + 8 * 60 * 60 * 1000,
+  };
+  const encoded = Buffer.from(JSON.stringify(payload)).toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', getSessionSigningSecret())
+    .update(`reviewer:${encoded}`)
+    .digest('base64url');
+  return `${encoded}.${sig}`;
+}
+
+export function verifyReviewerToken(token: string | undefined): ReviewerSession | null {
+  if (!token) return null;
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [encoded, sig] = parts;
+  const expectedSig = crypto
+    .createHmac('sha256', getSessionSigningSecret())
+    .update(`reviewer:${encoded}`)
+    .digest('base64url');
+  if (!timingSafeEqualStr(sig, expectedSig)) return null;
+  try {
+    const parsed = JSON.parse(
+      Buffer.from(encoded, 'base64url').toString('utf8')
+    ) as ReviewerSession;
+    if (parsed.role !== 'REVIEWER' || !parsed.expiresAtMs || parsed.expiresAtMs < Date.now()) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export async function verifyReviewerActorAuth(
+  req: NextRequest
+): Promise<
+  | { ok: true; role: 'ADMIN' | 'MARSHAL' | 'REVIEWER'; actorId: string; actorLabel: string }
+  | { ok: false; response: NextResponse }
+> {
+  const revCookie = req.cookies.get(REVIEWER_COOKIE_NAME)?.value;
+  if (verifyReviewerToken(revCookie)) {
+    return {
+      ok: true,
+      role: 'REVIEWER',
+      actorId: 'reviewer-desk',
+      actorLabel: 'Photo Reviewer',
+    };
+  }
+
+  const marshalCookie = req.cookies.get(MARSHAL_COOKIE_NAME)?.value;
+  const marshal = verifyMarshalToken(marshalCookie);
+  if (marshal) {
+    return {
+      ok: true,
+      role: 'MARSHAL',
+      actorId: marshal.marshalId,
+      actorLabel: `Marshal ${marshal.marshalId}`,
+    };
+  }
+
+  const bearer = extractBearerToken(req);
+  if (bearer) {
+    const adminCheck = await verifyAdminAuth(req);
+    if (adminCheck.ok) {
+      return {
+        ok: true,
+        role: 'ADMIN',
+        actorId: adminCheck.user.uid,
+        actorLabel: adminCheck.user.email || 'Admin',
+      };
+    }
+  }
+
+  return {
+    ok: false,
+    response: NextResponse.json(
+      { error: 'Photo Reviewer PIN, Marshal PIN, or Admin authentication required.' },
       { status: 401 }
     ),
   };

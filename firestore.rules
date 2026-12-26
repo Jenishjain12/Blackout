@@ -122,6 +122,14 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    match /photo_tags/{tagId} {
+      allow read, write: if false;
+    }
+
+    match /photo_tag_evidence/{tagId} {
+      allow read, write: if false;
+    }
+
     // Default deny everything else
     match /{document=**} {
       allow read, write: if false;
