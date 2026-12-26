@@ -7,6 +7,13 @@ import { checkFirestoreRateLimit, rateLimit429Response } from '@/lib/rate-limit'
 import { playLocationSchema } from '@/lib/validation';
 import { GPS_PRESET_CONFIG, TAG_ALLOWED_PHASES } from '@/lib/constants';
 import {
+  classifyPlayerLiveness,
+  eliminateForLivenessTimeout,
+  planGpsOffTimer,
+  planLivenessRecovery,
+  recordLivenessFlapAnomaly,
+} from '@/lib/liveness-watchdog';
+import {
   computeNextYellowTimer,
   evaluateConcentricZones,
   evaluatePlayerZones,
@@ -70,11 +77,46 @@ export async function POST(req: NextRequest) {
 
   // Handle explicit permission denied notification cleanly without rate-locking
   if (parsed.data.permissionState === 'DENIED') {
+    const [settings, prevLoc] = await Promise.all([
+      getOrInitGpsSettings(),
+      getLocationStore().getPlayerLocation(player.playerId),
+    ]);
+    const plan = planGpsOffTimer({
+      loc: prevLoc,
+      timeoutSeconds: settings.gpsOffTimeoutSeconds ?? 300,
+      reentryCooldownSeconds: settings.livenessReentryCooldownSeconds ?? 60,
+      nowMs,
+    });
     const prevDenied = player.gpsPermissionState === 'DENIED';
-    await db.collection('players_admin').doc(player.playerId).set(
-      { gpsPermissionState: 'DENIED', updatedAtMs: nowMs },
+    const prevLiveness = player.livenessState ?? 'ONLINE_ACTIVE';
+    const batch = db.batch();
+    batch.set(
+      db.collection('player_locations').doc(player.playerId),
+      {
+        playerId: player.playerId,
+        lastSeenAtMs: nowMs,
+        serverUpdatedAtMs: prevLoc?.serverUpdatedAtMs ?? nowMs,
+        gpsHealth: 'PERMISSION_DENIED',
+        lastClientEvent: 'GPS_ERROR',
+        gpsOffStartedAtMs: plan.gpsOffStartedAtMs,
+        gpsOffExpiresAtMs: plan.gpsOffExpiresAtMs,
+        isDemo: Boolean(player.isDemo),
+      },
       { merge: true }
     );
+    if (!prevDenied || prevLiveness !== 'GPS_OFF' || player.gpsOffExpiresAtMs !== plan.gpsOffExpiresAtMs) {
+      batch.set(
+        db.collection('players_admin').doc(player.playerId),
+        {
+          gpsPermissionState: 'DENIED',
+          livenessState: 'GPS_OFF',
+          gpsOffExpiresAtMs: plan.gpsOffExpiresAtMs,
+          updatedAtMs: nowMs,
+        },
+        { merge: true }
+      );
+    }
+    await batch.commit();
     if (!prevDenied && player.status === 'ALIVE') {
       await recordAnomalyAlert({
         type: 'GPS_PERMISSION_REVOKED',
@@ -91,6 +133,11 @@ export async function POST(req: NextRequest) {
       isRestricted: Boolean(player.isRestricted),
       restriction: player.restriction ?? null,
       insideSafeZone: false,
+      liveness: {
+        state: 'GPS_OFF',
+        gpsOffExpiresAtMs: plan.gpsOffExpiresAtMs,
+        lastServerSeenAtMs: nowMs,
+      },
       nextUploadAfterSeconds: 30,
       serverNowMs: nowMs,
     });
@@ -136,6 +183,39 @@ export async function POST(req: NextRequest) {
 
     const preset =
       GPS_PRESET_CONFIG[settings.trackingPreset] ?? GPS_PRESET_CONFIG.SPARK_SAVER_60S;
+
+    // Anti-dodge: if caller ALREADY passed their 5-min liveness limit + grace, eliminate NOW!
+    if (
+      player.status === 'ALIVE' &&
+      TAG_ALLOWED_PHASES.has(gs.phase) &&
+      settings.livenessWatchdogEnabled !== false &&
+      prevLoc
+    ) {
+      const preCls = classifyPlayerLiveness({
+        loc: prevLoc,
+        player,
+        settings,
+        phase: gs.phase,
+        serverNow: nowMs,
+      });
+      if (preCls.isExpired && preCls.activeCountdownType) {
+        if ((settings.livenessEnforcementMode ?? 'AUTO_ELIMINATE') === 'AUTO_ELIMINATE') {
+          await eliminateForLivenessTimeout({
+            playerId: player.playerId,
+            reason: preCls.activeCountdownType,
+            lastSeenAtMs: prevLoc.lastSeenAtMs ?? prevLoc.serverUpdatedAtMs ?? null,
+            triggerSource: 'LATE_RECONNECT',
+            nowMs,
+          });
+          return NextResponse.json({
+            ok: false,
+            eliminated: true,
+            eliminationReason: preCls.activeCountdownType,
+            serverNowMs: nowMs,
+          });
+        }
+      }
+    }
 
     if (!settings.gpsEnabled) {
       return NextResponse.json({
@@ -320,6 +400,19 @@ export async function POST(req: NextRequest) {
       nextLastSampleAtMs = nowMs;
     }
 
+    // Valid GPS fix (`accuracyMeters <= 100`) cleanly clears GPS_OFF / OFFLINE timers
+    const recovery =
+      accuracyMeters <= 100
+        ? planLivenessRecovery({ loc: prevLoc, settings, nowMs })
+        : {
+            wasRecovering: false,
+            lastLivenessRecoveredAtMs: prevLoc?.lastLivenessRecoveredAtMs ?? null,
+            lastLivenessRemainingMs: prevLoc?.lastLivenessRemainingMs ?? null,
+            livenessFlapCount: prevLoc?.livenessFlapCount ?? 0,
+            shouldEmitFlapAlert: false,
+          };
+
+    const clearsTimer = accuracyMeters <= 100;
     const nextLoc: PlayerLocationDoc = {
       playerId: player.playerId,
       lat,
@@ -340,16 +433,80 @@ export async function POST(req: NextRequest) {
       gpsStatus: evalRes.gpsStatus,
       replayTrail: nextReplayTrail,
       lastReplaySampleAtMs: nextLastSampleAtMs,
+      lastSeenAtMs: nowMs,
+      gpsHealth: clearsTimer ? 'OK' : prevLoc?.gpsHealth ?? 'OK',
+      lastClientEvent: recovery.wasRecovering ? 'RECOVERED' : 'PING_OK',
+      pageHiddenAtMs: clearsTimer ? null : prevLoc?.pageHiddenAtMs ?? null,
+      gpsOffStartedAtMs: clearsTimer ? null : prevLoc?.gpsOffStartedAtMs ?? null,
+      gpsOffExpiresAtMs: clearsTimer ? null : prevLoc?.gpsOffExpiresAtMs ?? null,
+      offlineTimerFrozenRemainingMs: clearsTimer ? null : prevLoc?.offlineTimerFrozenRemainingMs ?? null,
+      gpsOffTimerFrozenRemainingMs: clearsTimer ? null : prevLoc?.gpsOffTimerFrozenRemainingMs ?? null,
+      lastLivenessRecoveredAtMs: recovery.lastLivenessRecoveredAtMs,
+      lastLivenessRemainingMs: recovery.lastLivenessRemainingMs,
+      livenessFlapCount: recovery.livenessFlapCount,
       isDemo: Boolean(player.isDemo),
     };
 
     await getLocationStore().upsertPlayerLocation(nextLoc);
 
-    if (player.gpsPermissionState !== 'GRANTED') {
+    // Zero extra players_admin writes on healthy repeat ONLINE_ACTIVE pings!
+    const needsLivenessAdminSync =
+      clearsTimer &&
+      ((player.livenessState && player.livenessState !== 'ONLINE_ACTIVE' && player.livenessState !== 'EXEMPT') ||
+        Boolean(player.gpsOffExpiresAtMs) ||
+        Boolean(player.pendingLivenessReview));
+
+    if (player.gpsPermissionState !== 'GRANTED' || needsLivenessAdminSync) {
       await db.collection('players_admin').doc(player.playerId).set(
-        { gpsPermissionState: 'GRANTED', updatedAtMs: nowMs },
+        {
+          gpsPermissionState: 'GRANTED',
+          ...(needsLivenessAdminSync
+            ? {
+                livenessState:
+                  player.livenessExemptUntilMs && player.livenessExemptUntilMs > nowMs
+                    ? 'EXEMPT'
+                    : 'ONLINE_ACTIVE',
+                gpsOffExpiresAtMs: null,
+                pendingLivenessReview: false,
+                pendingLivenessReason: null,
+              }
+            : {}),
+          updatedAtMs: nowMs,
+        },
         { merge: true }
       );
+      if (needsLivenessAdminSync && player.uid) {
+        await db.collection('players_private').doc(player.uid).set(
+          {
+            liveness: {
+              state:
+                player.livenessExemptUntilMs && player.livenessExemptUntilMs > nowMs
+                  ? 'EXEMPT'
+                  : 'ONLINE_ACTIVE',
+              gpsOffExpiresAtMs: null,
+              lastServerSeenAtMs: nowMs,
+              exemptUntilMs:
+                player.livenessExemptUntilMs && player.livenessExemptUntilMs > nowMs
+                  ? player.livenessExemptUntilMs
+                  : null,
+              recoveryMessage: recovery.wasRecovering
+                ? 'Signal & Location restored — timer cleared.'
+                : null,
+            },
+            updatedAtMs: nowMs,
+          },
+          { merge: true }
+        );
+      }
+    }
+
+    if (recovery.shouldEmitFlapAlert) {
+      await recordLivenessFlapAnomaly({
+        playerId: player.playerId,
+        playerName: player.displayName,
+        flapCount: recovery.livenessFlapCount,
+        nowMs,
+      });
     }
 
     // Non-blocking teleport / mock-GPS check + distance accumulator (0 extra collections!)
@@ -646,6 +803,12 @@ export async function POST(req: NextRequest) {
       insideSafeZone: evalRes.insideSafeZoneIds.length > 0,
       yellowZone: yellowZoneNow,
       exitedYellow,
+      liveness: {
+        state: clearsTimer ? 'ONLINE_ACTIVE' : player.livenessState ?? 'ONLINE_ACTIVE',
+        gpsOffExpiresAtMs: clearsTimer ? null : prevLoc?.gpsOffExpiresAtMs ?? null,
+        lastServerSeenAtMs: nowMs,
+        recovered: recovery.wasRecovering,
+      },
       nextUploadAfterSeconds: yellowZoneNow?.active ? 3 : preset.uploadIntervalSec,
       serverNowMs: nowMs,
     });

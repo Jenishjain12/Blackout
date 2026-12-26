@@ -73,6 +73,11 @@ export function buildGpsPublicConfig(settings: GpsSettingsDoc): GpsPublicConfig 
     defaultYellowBufferMeters: settings.defaultYellowBufferMeters ?? 12,
     boundaryYellowBufferMeters: settings.boundaryYellowBufferMeters ?? 10,
     yellowTimerSeconds: settings.yellowTimerSeconds ?? 20,
+    livenessWatchdogEnabled: settings.livenessWatchdogEnabled !== false,
+    gpsOffTimeoutSeconds: settings.gpsOffTimeoutSeconds ?? 300,
+    offlineTimeoutSeconds: settings.offlineTimeoutSeconds ?? 300,
+    appClosedTimeoutSeconds: settings.appClosedTimeoutSeconds ?? 300,
+    staleWarningAfterSeconds: settings.staleWarningAfterSeconds ?? 75,
   };
 }
 
@@ -718,6 +723,17 @@ export async function triggerGlobalRevealAndSweep(input: {
       nowMs,
     });
     if (yellowRes.eliminatedCount > 0) {
+      gs = await getOrInitGameState();
+    }
+    const { sweepExpiredLiveness } = await import('@/lib/liveness-watchdog');
+    const livenessRes = await sweepExpiredLiveness({
+      triggerSource: 'WAVE_REVEAL',
+      settings,
+      actorId: input.actorId,
+      actorLabel: input.actorLabel,
+      nowMs,
+    });
+    if (livenessRes.swept > 0) {
       gs = await getOrInitGameState();
     }
   }

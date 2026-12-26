@@ -43,6 +43,16 @@ interface AdminLocationItem {
   safeZoneExemptUntilMs?: number | null;
   safeZoneExemptReason?: string | null;
   eliminationMethod?: string | null;
+  livenessStatus?: string;
+  secondsSinceSeen?: number;
+  livenessRemainingSeconds?: number | null;
+  livenessExpiresAtMs?: number | null;
+  livenessExemptUntilMs?: number | null;
+  livenessExemptReason?: string | null;
+  lastClientEvent?: string | null;
+  gpsHealth?: string;
+  pendingLivenessReview?: boolean;
+  pendingLivenessReason?: string | null;
   targetId: string | null;
   tagsCount: number;
   badgeStrikes: number;
@@ -81,7 +91,9 @@ export function LiveRadarAdmin({
   const [zones, setZones] = useState<GeoZoneDoc[]>([]);
   const [players, setPlayers] = useState<AdminLocationItem[]>([]);
   const [activeReveal, setActiveReveal] = useState<ActiveRevealSummary | null>(null);
-  const [filter, setFilter] = useState<'ALL' | 'ALIVE' | 'YELLOW' | 'RESTRICTED' | 'ALERTS' | 'ELIMINATED'>('ALIVE');
+  const [filter, setFilter] = useState<
+    'ALL' | 'ALIVE' | 'GPS_OFF' | 'OFFLINE' | 'APP_CLOSED' | 'EXEMPT' | 'YELLOW' | 'RESTRICTED' | 'ALERTS' | 'ELIMINATED'
+  >('ALIVE');
   const [showHuntLines, setShowHuntLines] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -236,6 +248,10 @@ export function LiveRadarAdmin({
   const filtered = useMemo(() => {
     return players.filter((p) => {
       if (filter === 'ALIVE') return p.status === 'ALIVE';
+      if (filter === 'GPS_OFF') return p.status === 'ALIVE' && p.livenessStatus === 'GPS_OFF_COUNTDOWN';
+      if (filter === 'OFFLINE') return p.status === 'ALIVE' && p.livenessStatus === 'OFFLINE_COUNTDOWN';
+      if (filter === 'APP_CLOSED') return p.status === 'ALIVE' && p.livenessStatus === 'APP_CLOSED_COUNTDOWN';
+      if (filter === 'EXEMPT') return p.status === 'ALIVE' && p.livenessStatus === 'LIVENESS_EXEMPT';
       if (filter === 'YELLOW') return Boolean(p.yellowZoneState?.active && p.status === 'ALIVE');
       if (filter === 'RESTRICTED') return p.isRestricted;
       if (filter === 'ALERTS') return p.hasOpenAlert || p.location?.gpsStatus === 'LOW_ACCURACY';
@@ -253,24 +269,44 @@ export function LiveRadarAdmin({
       .map((p) => {
         const loc = p.location!;
         const inYellow = Boolean(p.yellowZoneState?.active && p.status === 'ALIVE');
+        const isGpsOff = p.livenessStatus === 'GPS_OFF_COUNTDOWN';
+        const isOffline = p.livenessStatus === 'OFFLINE_COUNTDOWN';
+        const isHidden = p.livenessStatus === 'APP_CLOSED_COUNTDOWN';
+        const remLabel =
+          typeof p.livenessRemainingSeconds === 'number'
+            ? ` ${Math.floor(p.livenessRemainingSeconds / 60)}:${String(p.livenessRemainingSeconds % 60).padStart(2, '0')}`
+            : '';
         const color = p.isRestricted
           ? '#EF4444'
-          : inYellow
-            ? '#F59E0B'
-            : p.status === 'ELIMINATED' || p.status === 'DISQUALIFIED'
-              ? '#71717A'
-              : loc.isStale || loc.gpsStatus === 'LOW_ACCURACY' || p.hasOpenAlert
-                ? '#D97706'
-                : '#F4F4F5';
+          : isOffline
+            ? '#DC2626'
+            : isGpsOff || inYellow
+              ? '#F59E0B'
+              : isHidden
+                ? '#A1A1AA'
+                : p.status === 'ELIMINATED' || p.status === 'DISQUALIFIED'
+                  ? '#71717A'
+                  : loc.isStale || loc.gpsStatus === 'LOW_ACCURACY' || p.hasOpenAlert
+                    ? '#D97706'
+                    : '#F4F4F5';
+        const tag = isGpsOff
+          ? ` [GPS${remLabel}]`
+          : isOffline
+            ? ` [OFF${remLabel}]`
+            : isHidden
+              ? ` [HIDE${remLabel}]`
+              : p.isRestricted
+                ? ' [RESTRICTED]'
+                : '';
         return {
           id: p.playerId,
           lat: loc.lat,
           lng: loc.lng,
           color,
-          radius: p.isRestricted ? 9 : 7,
+          radius: p.isRestricted || isGpsOff || isOffline ? 9 : 7,
           accuracyMeters: loc.accuracyMeters,
-          label: `${p.publicCode} ${p.displayName}${p.isRestricted ? ' [RESTRICTED]' : ''}`,
-          pulse: p.isRestricted,
+          label: `${p.publicCode} ${p.displayName}${tag}`,
+          pulse: p.isRestricted || isOffline || isGpsOff,
           onClick: () => setSelectedId(p.playerId),
         };
       });
@@ -297,6 +333,51 @@ export function LiveRadarAdmin({
   const center = settings?.campusCenter ?? { lat: 26.82, lng: 75.86, defaultZoom: 17, isCalibrated: false };
   const restrictedCount = players.filter((p) => p.isRestricted && p.status === 'ALIVE').length;
   const yellowCount = players.filter((p) => Boolean(p.yellowZoneState?.active && p.status === 'ALIVE')).length;
+  const activeHealthyCount = players.filter((p) => p.status === 'ALIVE' && p.livenessStatus === 'ONLINE_ACTIVE').length;
+  const gpsOffCount = players.filter((p) => p.status === 'ALIVE' && p.livenessStatus === 'GPS_OFF_COUNTDOWN').length;
+  const offlineCount = players.filter((p) => p.status === 'ALIVE' && p.livenessStatus === 'OFFLINE_COUNTDOWN').length;
+  const appClosedCount = players.filter((p) => p.status === 'ALIVE' && p.livenessStatus === 'APP_CLOSED_COUNTDOWN').length;
+  const exemptLiveCount = players.filter((p) => p.status === 'ALIVE' && p.livenessStatus === 'LIVENESS_EXEMPT').length;
+  const timedOutCount = players.filter((p) => p.livenessStatus === 'ELIMINATED_TIMEOUT').length;
+
+  const handleSweepLiveness = async () => {
+    setBusy(true);
+    try {
+      const res = await apiFetch<{ ok: true; message: string }>(
+        '/api/admin/gps/sweep-liveness',
+        { method: 'POST', requireAuth: true }
+      );
+      onToast(res.message, 'ok');
+      void loadLocations();
+      onRefreshOverview();
+    } catch (err) {
+      const e = err as ApiFetchError;
+      onToast(e.message || 'Liveness sweep failed.', 'err');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleGrantLivenessExempt = async (playerId: string) => {
+    setBusy(true);
+    try {
+      const res = await apiFetch<{ ok: true; message: string }>(
+        `/api/admin/players/${playerId}/liveness-exempt`,
+        {
+          method: 'POST',
+          requireAuth: true,
+          body: JSON.stringify({ durationMinutes: 5, reason: 'PHONE_SWAP' }),
+        }
+      );
+      onToast(res.message, 'ok');
+      void loadLocations();
+    } catch (err) {
+      const e = err as ApiFetchError;
+      onToast(e.message || 'Liveness exemption failed.', 'err');
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const handleSweepYellow = async () => {
     setBusy(true);
@@ -323,9 +404,40 @@ export function LiveRadarAdmin({
         <span className="tabular">{players.filter((p) => p.status === 'ALIVE').length} Active Operatives</span>
       </div>
 
+      {/* Live Liveness Health KPI Strip (clickable filter pills) */}
+      <div className="grid grid-cols-3 gap-2 sm:grid-cols-6">
+        {(
+          [
+            { id: 'ALIVE', label: 'ACTIVE', count: activeHealthyCount, tone: 'text-emerald-bright border-emerald-signal/40' },
+            { id: 'GPS_OFF', label: 'GPS OFF', count: gpsOffCount, tone: gpsOffCount > 0 ? 'text-amber-bright border-amber-signal bg-amber-signal/15' : 'text-titanium border-hairline' },
+            { id: 'OFFLINE', label: 'OFFLINE', count: offlineCount, tone: offlineCount > 0 ? 'text-crimson-bright border-crimson bg-crimson/15' : 'text-titanium border-hairline' },
+            { id: 'APP_CLOSED', label: 'APP CLOSED', count: appClosedCount, tone: appClosedCount > 0 ? 'text-amber-bright border-amber-signal/60' : 'text-titanium border-hairline' },
+            { id: 'EXEMPT', label: 'EXEMPT', count: exemptLiveCount, tone: 'text-ink border-hairline-active' },
+            { id: 'ELIMINATED', label: 'TIMED OUT', count: timedOutCount, tone: 'text-muted border-hairline' },
+          ] as const
+        ).map((kpi) => (
+          <button
+            key={kpi.label}
+            type="button"
+            onClick={() => setFilter(kpi.id)}
+            className={cn(
+              'flex flex-col items-start border bg-graphite px-3 py-2 text-left transition hover:border-ink',
+              kpi.tone
+            )}
+          >
+            <span className="font-mono text-[9px] uppercase tracking-[0.14em] opacity-80">
+              {kpi.label}
+            </span>
+            <span className="tabular font-mono text-lg font-bold leading-tight">
+              {kpi.count}
+            </span>
+          </button>
+        ))}
+      </div>
+
       <div className="flex flex-wrap items-center justify-between gap-3 border border-hairline bg-graphite p-4">
         <div className="flex flex-wrap items-center gap-2">
-          {(['ALIVE', 'YELLOW', 'RESTRICTED', 'ALERTS', 'ELIMINATED', 'ALL'] as const).map((f) => (
+          {(['ALIVE', 'GPS_OFF', 'OFFLINE', 'APP_CLOSED', 'EXEMPT', 'YELLOW', 'RESTRICTED', 'ALERTS', 'ELIMINATED', 'ALL'] as const).map((f) => (
             <button
               key={f}
               type="button"
@@ -346,6 +458,14 @@ export function LiveRadarAdmin({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void handleSweepLiveness()}
+            className="touch-target inline-flex items-center gap-1.5 border border-crimson/60 bg-crimson/10 px-3 py-2 font-mono text-[10px] font-semibold uppercase tracking-wider text-crimson-bright hover:bg-crimson hover:text-ink disabled:opacity-40"
+          >
+            Sweep 5m Timers
+          </button>
           <button
             type="button"
             disabled={busy}
@@ -494,6 +614,15 @@ export function LiveRadarAdmin({
                     Restrict (Hold)
                   </button>
                 )}
+
+                <button
+                  type="button"
+                  disabled={busy || selected.status !== 'ALIVE'}
+                  onClick={() => void handleGrantLivenessExempt(selected.playerId)}
+                  className="touch-target border border-amber-signal/60 bg-amber-signal/10 px-3 py-2 font-mono text-[10px] font-semibold uppercase tracking-wider text-amber-bright disabled:opacity-40"
+                >
+                  Grant 5m Phone-Swap Exempt
+                </button>
 
                 <button
                   type="button"

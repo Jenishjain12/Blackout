@@ -46,6 +46,27 @@ export function TargetCard({
     );
   }
 
+  if (target.sealed) {
+    return (
+      <div
+        className={cn(
+          'relative border border-amber-signal/60 bg-graphite p-6 text-center',
+          className
+        )}
+      >
+        <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center border border-amber-signal bg-amber-signal/15">
+          <ShieldCheck className="h-5 w-5 text-amber-bright" />
+        </div>
+        <p className="font-mono text-xs font-bold uppercase tracking-[0.2em] text-amber-bright">
+          {target.sealedLabel || 'NEW ROUND 2 CONTRACT SEALED — UNLOCKS AT DISPATCH'}
+        </p>
+        <p className="mt-2 text-xs text-muted">
+          Relax inside the Safe House. Your fresh target dossier reveals the moment doors open.
+        </p>
+      </div>
+    );
+  }
+
   const ping = target.lastKnownPing;
 
   return (

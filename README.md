@@ -184,6 +184,20 @@ node -e "console.log(require('crypto').createHash('sha256').update('YOUR_6_DIGIT
 
 ---
 
+## 10. Digital-Only `MY PASS` QR, `INTERMISSION` Mode & Round 2 Reshuffle
+
+1. **Optional `PASS_DESK_PIN_HASH` (Least-Privilege Scanner Role):**
+   ```bash
+   node -e "console.log(require('crypto').createHash('sha256').update('YOUR_DESK_PIN').digest('hex'))"
+   ```
+   Set `PASS_DESK_PIN_HASH` in Vercel Environment Variables if you want dedicated food/door volunteers to sign in at `/marshal/passes` without Marshal or Admin privileges. If omitted, `/marshal/passes` still works for signed-in Marshals and Admins.
+2. **Backfill Pre-Existing Roster Players:**
+   Open `/admin` → **Passes & Rations** → click **Backfill Missing Pass Tokens** (idempotent). New imports, late joins, and demo seeds generate `passToken` automatically.
+3. **Never Print Pass QRs:** `BLK:PASS:` tokens live exclusively inside `/play` → **MY PASS** — never on A5 back bibs or Pocket Claim Slips.
+4. **Intermission & Round 2 Flow:** Open `/admin` → **Overview** → **Enter Intermission (R1 → Break)** → optionally **Reshuffle Fresh Round 2 Loop** (stages sealed contracts) → **Start Round 2 Dispatch** when Gyanmandir doors open.
+
+---
+
 ## 10. Calibration Blitz — Clock-Synced Audio, Haptics & Pre-Roll
 
 Before starting `OPEN_HUNT` on the lawn:

@@ -30,13 +30,17 @@ export type EliminationMethod =
   | 'ADMIN_FORFEIT_TAG'
   | 'RED_ZONE_ELIMINATION'
   | 'SAFE_ZONE_VIOLATION'
-  | 'YELLOW_ZONE_TIMEOUT';
+  | 'YELLOW_ZONE_TIMEOUT'
+  | 'GPS_OFF_TIMEOUT'
+  | 'OFFLINE_TIMEOUT'
+  | 'APP_CLOSED_TIMEOUT';
 
 export type AnnouncementLevel = 'INFO' | 'WARNING' | 'CRITICAL';
 
 export type DisputeReason =
   | 'SAFE_ZONE'
   | 'SAFE_ZONE_GPS_DRIFT'
+  | 'CONNECTION_OR_GPS_DROP'
   | 'PHYSICAL_CONTACT'
   | 'ACCIDENTAL_SCAN'
   | 'OTHER';
@@ -86,7 +90,10 @@ export type AnomalyAlertType =
   | 'SAFE_ZONE_LOW_ACCURACY_REVIEW'
   | 'DUAL_FINALIST_ZONE_VIOLATION'
   | 'DUPLICATE_COMPLIANCE_PHOTO'
-  | 'YELLOW_ZONE_REPEAT_BAIT';
+  | 'YELLOW_ZONE_REPEAT_BAIT'
+  | 'LIVENESS_REPEAT_FLAP'
+  | 'DUPLICATE_PASS_SCAN_ATTEMPT'
+  | 'REVOKED_PASS_SCAN_ATTEMPT';
 
 export type AnomalyAlertStatus = 'OPEN' | 'REVIEWED_OK' | 'ACTION_TAKEN';
 
@@ -314,6 +321,11 @@ export interface GameStatePublic {
   subtitle: string;
   phase: GamePhase;
   previousPhase: GamePhase | null;
+  pauseMode?: PauseMode | null;
+  intermissionState?: IntermissionState | null;
+  passConfig?: PassConfig | null;
+  currentRoundNumber?: number;
+  loopVersion?: number;
   phaseStartedAtMs: number;
   phaseEndsAtMs: number | null;
   gameStartedAtMs: number | null;
@@ -435,6 +447,57 @@ export type HunterVisibilityMode =
 export type RevealIdentityMode = 'ANONYMOUS_BLIPS' | 'TARGET_HIGHLIGHTED' | 'NAMED_BLIPS';
 export type GpsFixStatus = 'OK' | 'LOW_ACCURACY' | 'PERMISSION_DENIED' | 'STALE';
 
+export type LivenessGpsHealth =
+  | 'OK'
+  | 'PERMISSION_DENIED'
+  | 'POSITION_UNAVAILABLE'
+  | 'GPS_DISABLED';
+
+export type LivenessClientEvent =
+  | 'PING_OK'
+  | 'GPS_ERROR'
+  | 'HEARTBEAT'
+  | 'PAGE_HIDDEN'
+  | 'PAGE_CLOSED'
+  | 'RECOVERED';
+
+export type LivenessEnforcementMode = 'AUTO_ELIMINATE' | 'PREVIEW_CONFIRM';
+
+export type LivenessStateMirror =
+  | 'ONLINE_ACTIVE'
+  | 'GPS_OFF'
+  | 'OFFLINE'
+  | 'APP_CLOSED'
+  | 'EXEMPT';
+
+export type LivenessDisplayStatus =
+  | 'ONLINE_ACTIVE'
+  | 'GPS_OFF_COUNTDOWN'
+  | 'OFFLINE_COUNTDOWN'
+  | 'APP_CLOSED_COUNTDOWN'
+  | 'LIVENESS_EXEMPT'
+  | 'ELIMINATED_TIMEOUT';
+
+export type LivenessExemptReason =
+  | 'PHONE_SWAP'
+  | 'DEAD_BATTERY'
+  | 'CELLULAR_DEAD_ZONE'
+  | 'MARSHAL_DESK'
+  | 'OTHER';
+
+export type LivenessTimeoutReason =
+  | 'GPS_OFF_TIMEOUT'
+  | 'OFFLINE_TIMEOUT'
+  | 'APP_CLOSED_TIMEOUT';
+
+export interface PlayerPrivateLivenessView {
+  state: 'ONLINE_ACTIVE' | 'GPS_OFF' | 'APP_CLOSED' | 'EXEMPT';
+  gpsOffExpiresAtMs: number | null;
+  lastServerSeenAtMs: number;
+  exemptUntilMs: number | null;
+  recoveryMessage: string | null;
+}
+
 export interface CampusCenterConfig {
   lat: number;
   lng: number;
@@ -480,6 +543,15 @@ export interface GpsSettingsDoc {
   maxSnapshotAgeSeconds: number;
   marshalCanViewAllGps: boolean;
   teleportSpeedThresholdMps: number;
+  livenessWatchdogEnabled?: boolean;
+  livenessEnforcementMode?: LivenessEnforcementMode;
+  gpsOffTimeoutSeconds?: number;
+  offlineTimeoutSeconds?: number;
+  appClosedTimeoutSeconds?: number;
+  staleWarningAfterSeconds?: number;
+  livenessGraceSeconds?: number;
+  livenessReentryCooldownSeconds?: number;
+  roundResumeGraceSeconds?: number;
   updatedAtMs: number;
 }
 
@@ -499,6 +571,11 @@ export interface GpsPublicConfig {
   defaultYellowBufferMeters?: number;
   boundaryYellowBufferMeters?: number;
   yellowTimerSeconds?: number;
+  livenessWatchdogEnabled?: boolean;
+  gpsOffTimeoutSeconds?: number;
+  offlineTimeoutSeconds?: number;
+  appClosedTimeoutSeconds?: number;
+  staleWarningAfterSeconds?: number;
 }
 
 export interface ActiveRevealSummary {
@@ -561,6 +638,17 @@ export interface PlayerLocationDoc {
   gpsStatus: GpsFixStatus;
   replayTrail?: EncodedTrailPoint[];
   lastReplaySampleAtMs?: number | null;
+  lastSeenAtMs?: number;
+  gpsHealth?: LivenessGpsHealth;
+  lastClientEvent?: LivenessClientEvent;
+  pageHiddenAtMs?: number | null;
+  gpsOffStartedAtMs?: number | null;
+  gpsOffExpiresAtMs?: number | null;
+  offlineTimerFrozenRemainingMs?: number | null;
+  gpsOffTimerFrozenRemainingMs?: number | null;
+  lastLivenessRecoveredAtMs?: number | null;
+  lastLivenessRemainingMs?: number | null;
+  livenessFlapCount?: number;
   isDemo: boolean;
 }
 
@@ -668,6 +756,22 @@ export interface PlayerAdminDoc {
   eliminationAccuracyMeters?: number | null;
   gpsConsentAcceptedAtMs?: number | null;
   gpsPermissionState?: 'UNKNOWN' | 'GRANTED' | 'DENIED';
+  passToken?: string | null;
+  passTokenHash?: string | null;
+  passVersion?: number;
+  revokedPassTokenHashes?: string[];
+  refreshmentRedemption?: PassRedemptionSlot | null;
+  jammingRedemption?: PassRedemptionSlot | null;
+  passDuplicateAttemptsCount?: number;
+  pendingRoundTargetId?: string | null;
+  pendingRoundHunterId?: string | null;
+  livenessState?: LivenessStateMirror;
+  gpsOffExpiresAtMs?: number | null;
+  livenessExemptUntilMs?: number | null;
+  livenessExemptReason?: LivenessExemptReason | null;
+  livenessExemptGrantedBy?: string | null;
+  pendingLivenessReview?: boolean;
+  pendingLivenessReason?: LivenessTimeoutReason | null;
   // Telemetry accumulators for Micro-Awards & 9:16 Dossier Story Card
   totalDistanceMeters?: number;
   lastAcceptedGeoPoint?: { lat: number; lng: number; atMs: number } | null;
@@ -713,6 +817,8 @@ export interface PlayerTargetView {
   avatarInitials: string;
   badgeNumber: number;
   lastKnownPing: TargetPingInfo | null;
+  sealed?: boolean;
+  sealedLabel?: string;
 }
 
 export interface PlayerLineageEntry {
@@ -772,6 +878,8 @@ export interface PlayerPrivateDoc {
   targetEliminatedNotice?: string | null;
   gpsConsentAccepted?: boolean;
   hunterViewTargetHold?: boolean;
+  liveness?: PlayerPrivateLivenessView | null;
+  pass?: PlayerPrivatePassView | null;
   updatedAtMs: number;
 }
 
@@ -934,6 +1042,12 @@ export interface AdminPlayerRow {
   badgeStrikes?: number;
   hasActiveWarning?: boolean;
   activeWarningAcked?: boolean | null;
+  livenessState?: LivenessStateMirror;
+  gpsOffExpiresAtMs?: number | null;
+  livenessExemptUntilMs?: number | null;
+  livenessExemptReason?: LivenessExemptReason | null;
+  pendingLivenessReview?: boolean;
+  pendingLivenessReason?: LivenessTimeoutReason | null;
   isDemo: boolean;
 }
 
@@ -1142,6 +1256,83 @@ export interface CasterConfig {
   casterHinglishFlavor: boolean;
 }
 
+// ==============================================================================
+// DIGITAL-ONLY `MY PASS` QR, `INTERMISSION` SAFE-HOUSE & ROUND 2 RESHUFFLE TYPES
+// ==============================================================================
+
+export type PauseMode = 'EMERGENCY_PAUSE' | 'INTERMISSION';
+export type PassRedemptionMode = 'SEPARATE_BENEFITS' | 'COMBINED_SINGLE_SCAN';
+export type PassBenefit = 'REFRESHMENT' | 'JAMMING' | 'COMBINED';
+export type PassActorRole = 'ADMIN' | 'MARSHAL' | 'DESK';
+export type PassScanResult =
+  | 'REDEEMED'
+  | 'DUPLICATE_BLOCKED'
+  | 'REVOKED_BLOCKED'
+  | 'DISQUALIFIED_BLOCKED'
+  | 'UNDONE_BY_ADMIN';
+
+export interface PassRedemptionSlot {
+  redeemed: boolean;
+  redeemedAt: number | null;
+  redeemedByActorId: string | null;
+  redeemedByRole: PassActorRole | null;
+  deskLabel: string | null;
+  method: 'QR' | 'MANUAL' | 'ADMIN_OVERRIDE' | null;
+  note?: string | null;
+}
+
+export interface PassConfig {
+  passRedemptionMode: PassRedemptionMode;
+  passRedemptionOpen: boolean;
+  refreshmentOpen: boolean;
+  jammingOpen: boolean;
+  allowDisqualifiedPassAccess: boolean;
+  passVenueLabel: string;
+}
+
+export interface PlayerPrivatePassView {
+  qrPayload: string;
+  passVersion: number;
+  eligible: boolean;
+  refreshmentRedeemedAt: number | null;
+  jammingRedeemedAt: number | null;
+  redemptionMode: PassRedemptionMode;
+  passOpen: boolean;
+  venueLabel: string;
+}
+
+export interface PassRedemptionDoc {
+  id: string;
+  playerId: string;
+  publicCode: string;
+  displayName: string;
+  branch: string;
+  year: string;
+  playerStatusAtScan: PlayerStatus;
+  benefit: PassBenefit;
+  result: PassScanResult;
+  method: 'QR' | 'MANUAL' | 'ADMIN_OVERRIDE';
+  deskLabel: string | null;
+  actorId: string;
+  actorRole: PassActorRole;
+  note: string | null;
+  redeemedAtMs: number;
+  isDemo: boolean;
+}
+
+export interface IntermissionState {
+  active: boolean;
+  title: string;
+  venueLabel: string;
+  actLabel: string;
+  resumeAtMs: number | null;
+  completedRoundNumber: number;
+  nextRoundNumber: number;
+  startedAtMs: number;
+  stagedLoopReady: boolean;
+  stagedSurvivorCount: number | null;
+}
+
 export type CasterCueCategory =
   | 'PROXIMITY'
   | 'WAVE'
@@ -1200,6 +1391,8 @@ export interface CastFeedPayload {
   totalCheckedIn: number;
   eliminationsLast5Min: number;
   activeRestrictedCount: number;
+  offlineCount?: number;
+  gpsOffCount?: number;
   topStreakTags: number;
   proximitySummary: CastProximitySummary;
   sectorHeat: CastSectorHeatRow[];

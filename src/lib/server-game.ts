@@ -18,6 +18,7 @@ import {
   generateQrToken,
   generateRotatingWaveCode,
 } from '@/lib/game-engine';
+import { buildPlayerPrivatePassView } from '@/lib/pass-engine';
 import { getInitials } from '@/lib/cn';
 import {
   CACHE_KEYS,
@@ -154,7 +155,14 @@ export function composePlayerPrivateDoc(input: {
   sectorMap: Map<string, SectorDoc>;
   gameState: Pick<
     GameStatePublic,
-    'phase' | 'gameStartedAtMs' | 'gameEndedAtMs' | 'attributionMode' | 'postGameRevealUnlocked'
+    | 'phase'
+    | 'pauseMode'
+    | 'intermissionState'
+    | 'passConfig'
+    | 'gameStartedAtMs'
+    | 'gameEndedAtMs'
+    | 'attributionMode'
+    | 'postGameRevealUnlocked'
   >;
   activeDisputeId?: string | null;
   nowMs?: number;
@@ -174,7 +182,23 @@ export function composePlayerPrivateDoc(input: {
     : null;
 
   let targetView: PlayerPrivateDoc['target'] = null;
-  if (player.status === 'ALIVE' && target) {
+  const sealedForR2 =
+    gameState.phase === 'PAUSED' &&
+    gameState.pauseMode === 'INTERMISSION' &&
+    Boolean(gameState.intermissionState?.stagedLoopReady);
+  if (player.status === 'ALIVE' && sealedForR2) {
+    targetView = {
+      displayName: 'ROUND 2 CONTRACT SEALED',
+      publicCode: 'SEALED',
+      branch: '',
+      year: '',
+      avatarInitials: 'R2',
+      badgeNumber: 0,
+      lastKnownPing: null,
+      sealed: true,
+      sealedLabel: 'NEW ROUND 2 CONTRACT SEALED — UNLOCKS AT DISPATCH',
+    };
+  } else if (player.status === 'ALIVE' && target) {
     const pingSectorName = target.lastSectorId
       ? sectorMap.get(target.lastSectorId)?.name ?? 'Sector Unreported — Last Active Near Check-In'
       : 'Sector Unreported — Last Active Near Check-In';
@@ -314,6 +338,7 @@ export function composePlayerPrivateDoc(input: {
         : null,
     gpsConsentAccepted: Boolean(player.gpsConsentAcceptedAtMs),
     hunterViewTargetHold: target ? Boolean(target.isRestricted) : false,
+    pass: buildPlayerPrivatePassView({ player, passConfig: gameState.passConfig }),
     updatedAtMs: nowMs,
   };
 }

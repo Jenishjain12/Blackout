@@ -118,6 +118,10 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    match /pass_redemptions/{redemptionId} {
+      allow read, write: if false;
+    }
+
     // Default deny everything else
     match /{document=**} {
       allow read, write: if false;

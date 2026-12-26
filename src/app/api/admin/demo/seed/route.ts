@@ -12,6 +12,7 @@ import {
   generateQrToken,
   hashBackupCode,
 } from '@/lib/game-engine';
+import { createPassTokenBundle } from '@/lib/pass-engine';
 import {
   addPublicEvent,
   ensureDefaultSectorsAndCheckpoints,
@@ -76,12 +77,14 @@ export async function POST(req: Request) {
 
       const ref = db.collection('players_admin').doc();
       const sector = sectors[i % sectors.length];
+      const passBundle = createPassTokenBundle();
       createdPlayers.push({
         playerId: ref.id,
         badgeNumber: startBadge + i,
         publicCode: formatPublicCode(startBadge + i),
         badgeVersion: 1,
         revokedTokenHashes: [],
+        ...passBundle,
         deviceResetCount: 0,
         ineligibleForTopHunter: false,
         consecutiveMissedWaves: 0,

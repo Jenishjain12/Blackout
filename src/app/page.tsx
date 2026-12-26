@@ -307,6 +307,12 @@ export default function EntryPage() {
                     <strong>No-Entry Safe Zones (Instant Elimination):</strong> Classrooms, labs, Gyandan Resource Centre library, and washrooms are strictly OFF-LIMITS during active play. Verified GPS inside triggers immediate elimination — ask a Marshal for a 10m exemption for emergencies.
                   </span>
                 </li>
+                <li className="flex items-start gap-2.5">
+                  <span className="font-mono text-crimson-bright">06</span>
+                  <span>
+                    <strong>Live Device Rule (5-Min Limit):</strong> Keep your phone online, GPS enabled, and BLACKOUT open during active rounds. Turning off Location, disconnecting Internet, or closing the app starts a 5-minute recovery countdown—failing to restore connection/GPS before zero results in elimination. If your phone battery dies, visit a Marshal immediately for a phone-swap exemption.
+                  </span>
+                </li>
               </ul>
 
               {error && (

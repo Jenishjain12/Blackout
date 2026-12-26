@@ -71,6 +71,12 @@ export async function GET(req: Request) {
       badgeStrikes: p.badgeStrikes ?? 0,
       hasActiveWarning: Boolean(p.activeWarning),
       activeWarningAcked: p.activeWarning ? Boolean(p.activeWarning.acknowledgedAtMs) : null,
+      livenessState: p.livenessState ?? 'ONLINE_ACTIVE',
+      gpsOffExpiresAtMs: p.gpsOffExpiresAtMs ?? null,
+      livenessExemptUntilMs: p.livenessExemptUntilMs ?? null,
+      livenessExemptReason: p.livenessExemptReason ?? null,
+      pendingLivenessReview: Boolean(p.pendingLivenessReview),
+      pendingLivenessReason: p.pendingLivenessReason ?? null,
       isDemo: p.isDemo,
     }));
 

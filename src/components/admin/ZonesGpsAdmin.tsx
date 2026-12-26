@@ -623,6 +623,94 @@ export function ZonesGpsAdmin({ sectors, onToast }: ZonesGpsAdminProps) {
               Marshal All-GPS View
             </label>
           </div>
+          {/* 5-Minute Liveness Watchdog Settings */}
+          <div className="mt-2 border-t border-hairline pt-3">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+              <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-ink">
+                5-Min Liveness Watchdog (GPS / Offline / App Closed)
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  void saveSettingsPatch({
+                    livenessWatchdogEnabled: !(settings.livenessWatchdogEnabled !== false),
+                  })
+                }
+                className={cn(
+                  'border px-2 py-1 font-mono text-[9px] font-bold uppercase',
+                  settings.livenessWatchdogEnabled !== false
+                    ? 'border-emerald-signal bg-emerald-signal/15 text-emerald-bright'
+                    : 'border-hairline bg-obsidian text-muted'
+                )}
+              >
+                {settings.livenessWatchdogEnabled !== false ? 'ENABLED' : 'OFF'}
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+              <label className="flex flex-col gap-1">
+                <span className="font-mono text-[9px] uppercase text-muted">Mode</span>
+                <select
+                  value={settings.livenessEnforcementMode ?? 'AUTO_ELIMINATE'}
+                  onChange={(e) =>
+                    void saveSettingsPatch({
+                      livenessEnforcementMode: e.target.value as GpsSettingsDoc['livenessEnforcementMode'],
+                    })
+                  }
+                  className="touch-target border border-hairline-active bg-obsidian px-2 text-[11px] text-ink"
+                >
+                  <option value="AUTO_ELIMINATE">Auto Eliminate</option>
+                  <option value="PREVIEW_CONFIRM">Preview / Confirm</option>
+                </select>
+              </label>
+              {(
+                [
+                  ['gpsOffTimeoutSeconds', 'GPS Off (s)', 60, 900, 300],
+                  ['offlineTimeoutSeconds', 'Offline (s)', 60, 900, 300],
+                  ['appClosedTimeoutSeconds', 'App Closed (s)', 60, 900, 300],
+                  ['staleWarningAfterSeconds', 'Stale Warn (s)', 30, 300, 75],
+                  ['livenessGraceSeconds', 'Grace (s)', 0, 60, 10],
+                ] as const
+              ).map(([key, label, min, max, fallback]) => (
+                <label key={key} className="flex flex-col gap-1">
+                  <span className="font-mono text-[9px] uppercase text-muted">{label}</span>
+                  <input
+                    type="number"
+                    min={min}
+                    max={max}
+                    defaultValue={settings[key] ?? fallback}
+                    onBlur={(e) =>
+                      void saveSettingsPatch({
+                        [key]: Math.max(min, Math.min(max, Number(e.target.value) || fallback)),
+                      })
+                    }
+                    className="touch-target border border-hairline-active bg-obsidian px-2 font-mono text-xs text-ink"
+                  />
+                </label>
+              ))}
+            </div>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={async () => {
+                setBusy(true);
+                try {
+                  const res = await apiFetch<{ ok: true; message: string }>(
+                    '/api/admin/gps/sweep-liveness',
+                    { method: 'POST', requireAuth: true }
+                  );
+                  onToast(res.message, 'ok');
+                } catch (err) {
+                  const e = err as ApiFetchError;
+                  onToast(e.message || 'Sweep failed.', 'err');
+                } finally {
+                  setBusy(false);
+                }
+              }}
+              className="touch-target mt-2 w-full border border-crimson/60 bg-crimson/10 py-2 font-mono text-[10px] font-bold uppercase tracking-wider text-crimson-bright hover:bg-crimson hover:text-ink disabled:opacity-40"
+            >
+              Sweep Expired Timers Now
+            </button>
+          </div>
         </section>
       </div>
 

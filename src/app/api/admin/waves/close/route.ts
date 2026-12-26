@@ -20,6 +20,7 @@ import {
 } from '@/lib/server-game';
 import { CACHE_KEYS, invalidateCache } from '@/lib/ttl-cache';
 import { getOrInitGpsSettings, triggerGlobalRevealAndSweep } from '@/lib/gps-service';
+import { sweepExpiredLiveness } from '@/lib/liveness-watchdog';
 import { getLocationStore } from '@/lib/location-store';
 import { haversineMeters } from '@/lib/geo-math';
 import { computeWaveGhostStep } from '@/lib/awards';
@@ -156,6 +157,14 @@ export async function POST(req: Request) {
           actorLabel: auth.user.email || 'Admin',
           nowMs,
         });
+      } else {
+        await sweepExpiredLiveness({
+          triggerSource: 'WAVE_CLOSE',
+          settings: gpsSettings,
+          actorId: auth.user.uid,
+          actorLabel: auth.user.email || 'Admin',
+          nowMs,
+        }).catch(() => undefined);
       }
 
       await writeAuditLog({
@@ -488,6 +497,14 @@ export async function POST(req: Request) {
         actorLabel: auth.user.email || 'Admin',
         nowMs,
       });
+    } else {
+      await sweepExpiredLiveness({
+        triggerSource: 'WAVE_CLOSE',
+        settings: gpsSettings,
+        actorId: auth.user.uid,
+        actorLabel: auth.user.email || 'Admin',
+        nowMs,
+      }).catch(() => undefined);
     }
 
     return NextResponse.json({

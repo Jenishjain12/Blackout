@@ -50,6 +50,8 @@ import { ZonesGpsAdmin } from '@/components/admin/ZonesGpsAdmin';
 import { AwardsAdminPanel } from '@/components/admin/AwardsAdminPanel';
 import { ReplayStudioAdmin } from '@/components/admin/ReplayStudioAdmin';
 import { CasterConfigPanel } from '@/components/admin/CasterConfigPanel';
+import { PassesAdminPanel } from '@/components/admin/PassesAdminPanel';
+import { IntermissionControlCard } from '@/components/admin/IntermissionControlCard';
 import { useAuthUser } from '@/hooks/useRealtimeGame';
 import { useServerClock } from '@/hooks/useServerClock';
 import { apiFetch, getIdTokenOrNull, type ApiFetchError } from '@/lib/api-client';
@@ -83,6 +85,7 @@ type AdminTab =
   | 'DISPUTES'
   | 'AWARDS'
   | 'REPLAY'
+  | 'PASSES'
   | 'PRINT'
   | 'DEMO';
 
@@ -583,6 +586,7 @@ export default function AdminPage() {
               { id: 'DISPUTES', label: `Disputes (${openDisputesCount})`, icon: Flag },
               { id: 'AWARDS', label: 'Awards', icon: Award },
               { id: 'REPLAY', label: 'Replay Studio', icon: Film },
+              { id: 'PASSES', label: 'Passes & Rations', icon: Layers },
               { id: 'PRINT', label: 'Print Studio', icon: Printer },
               { id: 'DEMO', label: 'Demo Mode', icon: Sparkles },
             ] as const
@@ -667,6 +671,8 @@ export default function AdminPage() {
           />
         )}
 
+        {tab === 'PASSES' && <PassesAdminPanel onToast={showToast} />}
+
         {tab === 'ZONES' && (
           <ZonesGpsAdmin sectors={data?.sectors ?? []} onToast={showToast} />
         )}
@@ -717,6 +723,13 @@ export default function AdminPage() {
               config={gs.casterConfig}
               onToast={showToast}
               onSaved={() => void fetchOverview()}
+            />
+
+            <IntermissionControlCard
+              gameState={gs}
+              onToast={showToast}
+              onRefresh={() => void fetchOverview()}
+              onOpenPassesTab={() => setTab('PASSES')}
             />
 
             <div className="grid gap-5 lg:grid-cols-2">
@@ -1175,10 +1188,72 @@ export default function AdminPage() {
                           )}
                         </td>
                         <td className="px-4 py-2.5 font-mono text-[10px] text-muted">
-                          {p.claimed ? 'LINKED' : 'UNCLAIMED'}
+                          <div className="flex flex-col gap-0.5">
+                            <span>{p.claimed ? 'LINKED' : 'UNCLAIMED'}</span>
+                            {p.status === 'ALIVE' && (
+                              <span
+                                className={cn(
+                                  'text-[9px] font-bold uppercase',
+                                  p.livenessState === 'GPS_OFF'
+                                    ? 'text-amber-bright'
+                                    : p.livenessState === 'OFFLINE' || p.livenessState === 'APP_CLOSED'
+                                      ? 'text-crimson-bright'
+                                      : p.livenessState === 'EXEMPT'
+                                        ? 'text-ink'
+                                        : 'text-emerald-bright'
+                                )}
+                              >
+                                {p.pendingLivenessReview
+                                  ? `REVIEW: ${p.pendingLivenessReason}`
+                                  : (p.livenessState ?? 'ONLINE_ACTIVE').replace('_', ' ')}
+                              </span>
+                            )}
+                          </div>
                         </td>
                         <td className="px-4 py-2.5 text-right">
-                          <div className="inline-flex items-center gap-1.5">
+                          <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                            {p.status === 'ALIVE' && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void runAction(
+                                    'Grant 5m Exempt',
+                                    () =>
+                                      apiFetch(`/api/admin/players/${p.playerId}/liveness-exempt`, {
+                                        method: 'POST',
+                                        requireAuth: true,
+                                        body: JSON.stringify({ durationMinutes: 5, reason: 'PHONE_SWAP' }),
+                                      })
+                                  )
+                                }
+                                className="border border-hairline-active px-2 py-1 font-mono text-[9px] uppercase text-titanium hover:border-ink hover:text-ink"
+                              >
+                                5m Swap
+                              </button>
+                            )}
+                            {(p.status === 'DISQUALIFIED' || p.status === 'ELIMINATED') &&
+                              (p.eliminationMethod === 'GPS_OFF_TIMEOUT' ||
+                                p.eliminationMethod === 'OFFLINE_TIMEOUT' ||
+                                p.eliminationMethod === 'APP_CLOSED_TIMEOUT') && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void runAction(
+                                      'Restore Player',
+                                      () =>
+                                        apiFetch(`/api/admin/players/${p.playerId}/restore`, {
+                                          method: 'POST',
+                                          requireAuth: true,
+                                          body: JSON.stringify({ note: 'Restored after connection/GPS drop.' }),
+                                        }),
+                                      `Restore ${p.displayName} into the active loop with 120s grace?`
+                                    )
+                                  }
+                                  className="border border-emerald-signal/60 px-2 py-1 font-mono text-[9px] uppercase text-emerald-bright hover:bg-emerald-signal hover:text-obsidian"
+                                >
+                                  Restore
+                                </button>
+                              )}
                             {p.status !== 'DISQUALIFIED' && (
                               <button
                                 type="button"
@@ -1966,9 +2041,37 @@ export default function AdminPage() {
               </button>
             </div>
 
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() =>
+                void runAction('Demo Intermission + Stage R2', async () => {
+                  await apiFetch('/api/admin/game/intermission', {
+                    method: 'POST',
+                    requireAuth: true,
+                    body: JSON.stringify({
+                      action: 'START',
+                      durationMinutes: 45,
+                      openPassDesk: true,
+                    }),
+                  });
+                  return apiFetch('/api/admin/game/reshuffle-loop', {
+                    method: 'POST',
+                    requireAuth: true,
+                    body: JSON.stringify({ commitMode: 'STAGE_FOR_DISPATCH' }),
+                  });
+                })
+              }
+              className="w-full border border-amber-signal bg-amber-signal/15 py-2.5 font-mono text-[10px] font-bold uppercase tracking-wider text-amber-bright hover:bg-amber-signal hover:text-obsidian disabled:opacity-40"
+            >
+              Demo: Start Intermission + Stage R2
+            </button>
+
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
               {(
                 [
+                  'SIM_GPS_OFF',
+                  'SIM_OFFLINE',
                   'STEP_YELLOW_ZONE',
                   'CROSS_RED_ZONE',
                   'MANHUNT_WAVE_30S',
@@ -1995,14 +2098,18 @@ export default function AdminPage() {
                   }
                   className={cn(
                     'border py-2.5 font-mono text-[10px] font-semibold uppercase tracking-wider hover:border-ink hover:text-ink',
-                    t === 'MANHUNT_WAVE_30S' || t === 'SAFE_ZONE_ELIMINATE' || t === 'CROSS_RED_ZONE'
+                    t === 'MANHUNT_WAVE_30S' || t === 'SAFE_ZONE_ELIMINATE' || t === 'CROSS_RED_ZONE' || t === 'SIM_OFFLINE'
                       ? 'border-crimson bg-crimson/20 text-crimson-bright'
-                      : t === 'END_WAVE_DARK' || t === 'REVEAL_SWEEP' || t === 'BADGE_REPORT' || t === 'STEP_YELLOW_ZONE'
+                      : t === 'END_WAVE_DARK' || t === 'REVEAL_SWEEP' || t === 'BADGE_REPORT' || t === 'STEP_YELLOW_ZONE' || t === 'SIM_GPS_OFF'
                         ? 'border-amber-signal/60 bg-amber-signal/10 text-amber-bright'
                         : 'border-hairline-active bg-carbon text-titanium'
                   )}
                 >
-                  {t === 'STEP_YELLOW_ZONE'
+                  {t === 'SIM_GPS_OFF'
+                    ? 'Sim GPS Off (20s Left)'
+                    : t === 'SIM_OFFLINE'
+                      ? 'Sim Offline / Closed'
+                      : t === 'STEP_YELLOW_ZONE'
                     ? 'Step Yellow Zone (20s)'
                     : t === 'CROSS_RED_ZONE'
                       ? 'Cross Red Zone (Out)'

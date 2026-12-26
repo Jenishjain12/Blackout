@@ -65,6 +65,13 @@ export async function GET(req: NextRequest) {
       lastCheckInWaveNumber: p.lastCheckInWaveNumber,
       badgeStrikes: p.badgeStrikes ?? 0,
       hasActiveWarning: Boolean(p.activeWarning),
+      livenessState: p.livenessState ?? 'ONLINE_ACTIVE',
+      gpsOffExpiresAtMs: p.gpsOffExpiresAtMs ?? null,
+      livenessExemptUntilMs:
+        p.livenessExemptUntilMs && p.livenessExemptUntilMs > Date.now()
+          ? p.livenessExemptUntilMs
+          : null,
+      livenessExemptReason: p.livenessExemptReason ?? null,
     }));
 
     return NextResponse.json({

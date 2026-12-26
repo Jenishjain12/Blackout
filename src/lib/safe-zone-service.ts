@@ -418,6 +418,13 @@ export async function restorePlayerIntoLoop(input: {
       isRestricted: false,
       restriction: null,
       yellowZoneState: null,
+      livenessState: 'EXEMPT',
+      gpsOffExpiresAtMs: null,
+      pendingLivenessReview: false,
+      pendingLivenessReason: null,
+      livenessExemptUntilMs: nowMs + 120_000, // 120s automatic recovery grace
+      livenessExemptReason: 'MARSHAL_DESK',
+      livenessExemptGrantedBy: input.actorLabel,
       hunterId: splice.lateJoinerHunterId,
       targetId: splice.lateJoinerTargetId,
       eliminatedAtMs: null,
@@ -445,6 +452,20 @@ export async function restorePlayerIntoLoop(input: {
     tx.set(targetRef, restored);
     tx.set(db.collection('players_admin').doc(updatedAnchor.playerId), updatedAnchor);
     tx.set(db.collection('players_admin').doc(updatedPrevTarget.playerId), updatedPrevTarget);
+    tx.set(
+      db.collection('player_locations').doc(restored.playerId),
+      {
+        lastSeenAtMs: nowMs,
+        gpsHealth: 'OK',
+        lastClientEvent: 'RECOVERED',
+        pageHiddenAtMs: null,
+        gpsOffStartedAtMs: null,
+        gpsOffExpiresAtMs: null,
+        offlineTimerFrozenRemainingMs: null,
+        gpsOffTimerFrozenRemainingMs: null,
+      },
+      { merge: true }
+    );
 
     if (input.resolveDisputeId) {
       tx.set(

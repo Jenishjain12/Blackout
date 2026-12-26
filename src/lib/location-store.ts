@@ -28,6 +28,34 @@ export const LIVE_LOCATION_PROJECTION_FIELDS = [
   'lastDistanceJumpMeters',
   'lastSpeedMps',
   'gpsStatus',
+  'lastSeenAtMs',
+  'gpsHealth',
+  'lastClientEvent',
+  'pageHiddenAtMs',
+  'gpsOffStartedAtMs',
+  'gpsOffExpiresAtMs',
+  'offlineTimerFrozenRemainingMs',
+  'gpsOffTimerFrozenRemainingMs',
+  'lastLivenessRecoveredAtMs',
+  'lastLivenessRemainingMs',
+  'livenessFlapCount',
+  'isDemo',
+] as const;
+
+export const LIVENESS_PROJECTION_FIELDS = [
+  'playerId',
+  'serverUpdatedAtMs',
+  'lastSeenAtMs',
+  'gpsHealth',
+  'lastClientEvent',
+  'pageHiddenAtMs',
+  'gpsOffStartedAtMs',
+  'gpsOffExpiresAtMs',
+  'offlineTimerFrozenRemainingMs',
+  'gpsOffTimerFrozenRemainingMs',
+  'lastLivenessRecoveredAtMs',
+  'lastLivenessRemainingMs',
+  'livenessFlapCount',
   'isDemo',
 ] as const;
 
@@ -36,6 +64,7 @@ export interface LocationStore {
   getPlayerLocation(playerId: string): Promise<PlayerLocationDoc | null>;
   getAllLiveLocations(): Promise<PlayerLocationDoc[]>;
   getAllLiveLocationsWithTrails(): Promise<PlayerLocationDoc[]>;
+  getAllLivenessDocs(): Promise<Partial<PlayerLocationDoc>[]>;
   deleteLocations(playerIds: string[]): Promise<number>;
   purgeAllLocations(maxBatch?: number): Promise<number>;
 }
@@ -61,6 +90,17 @@ export const firestoreLocationStore: LocationStore = {
       .select(...LIVE_LOCATION_PROJECTION_FIELDS)
       .get();
     return snap.docs.map((d) => d.data() as PlayerLocationDoc);
+  },
+
+  /**
+   * Minimal projection strictly for `sweepExpiredLiveness()` — excludes coords & `replayTrail`.
+   */
+  async getAllLivenessDocs(): Promise<Partial<PlayerLocationDoc>[]> {
+    const snap = await getAdminDb()
+      .collection(COLLECTION)
+      .select(...LIVENESS_PROJECTION_FIELDS)
+      .get();
+    return snap.docs.map((d) => d.data() as Partial<PlayerLocationDoc>);
   },
 
   /**

@@ -51,6 +51,7 @@ export const disputeRequestSchema = z
     reason: z.enum([
       'SAFE_ZONE',
       'SAFE_ZONE_GPS_DRIFT',
+      'CONNECTION_OR_GPS_DROP',
       'PHYSICAL_CONTACT',
       'ACCIDENTAL_SCAN',
       'OTHER',
@@ -500,6 +501,44 @@ export const adminGpsSettingsSchema = z
     maxSnapshotAgeSeconds: z.number().int().min(30).max(600).optional(),
     marshalCanViewAllGps: z.boolean().optional(),
     teleportSpeedThresholdMps: z.number().min(5).max(40).optional(),
+    livenessWatchdogEnabled: z.boolean().optional(),
+    livenessEnforcementMode: z.enum(['AUTO_ELIMINATE', 'PREVIEW_CONFIRM']).optional(),
+    gpsOffTimeoutSeconds: z.number().int().min(60).max(900).optional(),
+    offlineTimeoutSeconds: z.number().int().min(60).max(900).optional(),
+    appClosedTimeoutSeconds: z.number().int().min(60).max(900).optional(),
+    staleWarningAfterSeconds: z.number().int().min(30).max(300).optional(),
+    livenessGraceSeconds: z.number().int().min(0).max(60).optional(),
+    livenessReentryCooldownSeconds: z.number().int().min(0).max(180).optional(),
+    roundResumeGraceSeconds: z.number().int().min(0).max(300).optional(),
+  })
+  .strict();
+
+export const playHeartbeatSchema = z
+  .object({
+    event: z.enum([
+      'HEARTBEAT',
+      'GPS_DENIED',
+      'GPS_UNAVAILABLE',
+      'PAGE_HIDDEN',
+      'PAGE_CLOSED',
+      'APP_RESUME',
+    ]),
+    gpsPermissionState: z.enum(['GRANTED', 'DENIED', 'PROMPT']).optional(),
+    clientTimestamp: z.number().finite().positive(),
+  })
+  .strict();
+
+export const livenessExemptSchema = z
+  .object({
+    durationMinutes: z.union([z.literal(5), z.literal(10), z.literal(15)]),
+    reason: z.enum([
+      'PHONE_SWAP',
+      'DEAD_BATTERY',
+      'CELLULAR_DEAD_ZONE',
+      'MARSHAL_DESK',
+      'OTHER',
+    ]),
+    note: z.string().trim().max(200).optional().default(''),
   })
   .strict();
 
@@ -556,6 +595,8 @@ export const adminDemoSimulateExtendedSchema = z
         'SAFE_ZONE_ELIMINATE',
         'STEP_YELLOW_ZONE',
         'CROSS_RED_ZONE',
+        'SIM_GPS_OFF',
+        'SIM_OFFLINE',
       ])
       .optional()
       .default('AUTO'),
@@ -656,5 +697,62 @@ export const adminCasterSettingsSchema = z
     casterCanTriggerDisplayBanners: z.boolean().optional(),
     casterCanTriggerWaves: z.boolean().optional(),
     casterHinglishFlavor: z.boolean().optional(),
+  })
+  .strict();
+
+// ==============================================================================
+// `MY PASS` QR, `INTERMISSION` SAFE-HOUSE & ROUND 2 RESHUFFLE SCHEMAS
+// ==============================================================================
+
+export const passDeskAuthSchema = z
+  .object({
+    pin: z.string().trim().min(4).max(24),
+  })
+  .strict();
+
+export const passScanSchema = z
+  .object({
+    qrPayloadOrCode: z.string().trim().min(3).max(256),
+    benefit: z.enum(['REFRESHMENT', 'JAMMING', 'COMBINED']),
+    deskLabel: z.string().trim().max(48).optional().default('Auditorium Desk'),
+    method: z.enum(['QR', 'MANUAL']).optional().default('QR'),
+    confirmManual: z.boolean().optional().default(false),
+  })
+  .strict();
+
+export const passSettingsSchema = z
+  .object({
+    passRedemptionMode: z.enum(['SEPARATE_BENEFITS', 'COMBINED_SINGLE_SCAN']).optional(),
+    passRedemptionOpen: z.boolean().optional(),
+    refreshmentOpen: z.boolean().optional(),
+    jammingOpen: z.boolean().optional(),
+    allowDisqualifiedPassAccess: z.boolean().optional(),
+    passVenueLabel: z.string().trim().min(2).max(80).optional(),
+  })
+  .strict();
+
+export const passOverrideSchema = z
+  .object({
+    action: z.enum(['MARK_REDEEMED', 'UNDO_REDEMPTION']),
+    benefit: z.enum(['REFRESHMENT', 'JAMMING', 'COMBINED']),
+    note: z.string().trim().max(240).optional().default('Admin override'),
+  })
+  .strict();
+
+export const adminIntermissionSchema = z
+  .object({
+    action: z.enum(['START', 'UPDATE', 'END']),
+    durationMinutes: z.number().int().min(5).max(180).optional(),
+    resumeAtMs: z.number().finite().positive().nullable().optional(),
+    actLabel: z.string().trim().min(2).max(60).optional(),
+    venueLabel: z.string().trim().min(2).max(80).optional(),
+    openPassDesk: z.boolean().optional().default(true),
+    closePassDeskOnEnd: z.boolean().optional().default(false),
+  })
+  .strict();
+
+export const adminReshuffleLoopSchema = z
+  .object({
+    commitMode: z.enum(['STAGE_FOR_DISPATCH', 'APPLY_NOW']).optional(),
   })
   .strict();

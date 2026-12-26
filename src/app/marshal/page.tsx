@@ -50,6 +50,10 @@ interface MarshalPlayerRow {
   hasActiveWarning?: boolean;
   publicCode?: string;
   badgeUnreadableNeedsReprint?: boolean;
+  livenessState?: string;
+  gpsOffExpiresAtMs?: number | null;
+  livenessExemptUntilMs?: number | null;
+  livenessExemptReason?: string | null;
 }
 
 export default function MarshalPage() {
@@ -471,14 +475,22 @@ export default function MarshalPage() {
             SIGNED IN: {marshalId}
           </p>
         </div>
-        <button
-          type="button"
-          onClick={handleLogout}
+        <div className="flex items-center gap-2">
+          <Link
+            href="/marshal/passes"
+            className="touch-target flex items-center gap-1.5 border border-amber-signal/60 bg-amber-signal/10 px-3 font-mono text-[10px] font-bold uppercase tracking-wider text-amber-bright"
+          >
+            Pass Scanner
+          </Link>
+          <button
+            type="button"
+            onClick={handleLogout}
           className="touch-target flex items-center gap-1.5 border border-hairline bg-carbon px-3 font-mono text-[10px] uppercase tracking-wider text-titanium hover:text-ink"
         >
           <LogOut className="h-3.5 w-3.5" />
           Lock
         </button>
+        </div>
       </header>
 
       {/* 5 Big Thumb-Friendly Tabs */}
@@ -659,6 +671,20 @@ export default function MarshalPage() {
                             STRIKE {p.badgeStrikes}/2
                           </span>
                         )}
+                        {p.status === 'ALIVE' && p.livenessState && p.livenessState !== 'ONLINE_ACTIVE' && (
+                          <span
+                            className={cn(
+                              'border px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase',
+                              p.livenessState === 'GPS_OFF'
+                                ? 'border-amber-signal text-amber-bright'
+                                : p.livenessState === 'EXEMPT'
+                                  ? 'border-hairline-active text-ink'
+                                  : 'border-crimson text-crimson-bright'
+                            )}
+                          >
+                            {p.livenessState.replace('_', ' ')}
+                          </span>
+                        )}
                       </div>
                     </div>
 
@@ -686,6 +712,34 @@ export default function MarshalPage() {
                         >
                           <ShieldAlert className="h-3.5 w-3.5" />
                           Flag Badge
+                        </button>
+                      )}
+
+                      {(p.status === 'ALIVE' || p.status === 'CHECKED_IN') && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              const res = await apiFetch<{ ok: true; message: string }>(
+                                `/api/admin/players/${p.playerId}/liveness-exempt`,
+                                {
+                                  method: 'POST',
+                                  body: JSON.stringify({
+                                    durationMinutes: 5,
+                                    reason: 'PHONE_SWAP',
+                                  }),
+                                }
+                              );
+                              showToast(res.message);
+                              void fetchLookup(query);
+                            } catch (err) {
+                              const e = err as ApiFetchError;
+                              showToast(e.message || 'Exemption failed.', 'err');
+                            }
+                          }}
+                          className="touch-target flex flex-1 items-center justify-center gap-1.5 border border-amber-signal/50 bg-amber-signal/10 px-3 py-2 font-mono text-[10px] font-semibold uppercase tracking-wider text-amber-bright"
+                        >
+                          5m Swap Exempt
                         </button>
                       )}
 

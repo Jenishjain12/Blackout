@@ -40,6 +40,8 @@ import { StoryDossierModal } from '@/components/StoryDossierModal';
 import { ScreenEdgePulse } from '@/components/ScreenEdgePulse';
 import { SensoryControlSheet } from '@/components/SensoryControlSheet';
 import { YellowZoneEscapeBanner } from '@/components/YellowZoneEscapeBanner';
+import { LivenessRecoveryBanner } from '@/components/LivenessRecoveryBanner';
+import { MyPassCard } from '@/components/MyPassCard';
 import {
   useAuthUser,
   useOnlineStatus,
@@ -74,7 +76,7 @@ export default function PlayPage() {
     });
   const [sensoryOpen, setSensoryOpen] = useState(false);
 
-  const [hudView, setHudView] = useState<'TARGET' | 'RADAR'>('TARGET');
+  const [hudView, setHudView] = useState<'TARGET' | 'RADAR' | 'PASS'>('TARGET');
   const [drawerMode, setDrawerMode] = useState<'TAG' | 'CHECKPOINT' | null>(null);
   const [safeZonesOpen, setSafeZonesOpen] = useState(false);
   const [reportSheetOpen, setReportSheetOpen] = useState(false);
@@ -447,18 +449,21 @@ export default function PlayPage() {
   const activeClockMs = waveActive ? waveRemainingMs : phaseRemainingMs;
   const clockCritical = activeClockMs !== null && activeClockMs > 0 && activeClockMs < 120_000;
 
+  const isZoneElim =
+    player.recap?.eliminationReason === 'SAFE_ZONE_VIOLATION' ||
+    player.recap?.eliminationReason === 'RED_ZONE_ELIMINATION' ||
+    player.recap?.eliminationReason === 'YELLOW_ZONE_TIMEOUT';
+  const isLivenessElim =
+    player.recap?.eliminationReason === 'GPS_OFF_TIMEOUT' ||
+    player.recap?.eliminationReason === 'OFFLINE_TIMEOUT' ||
+    player.recap?.eliminationReason === 'APP_CLOSED_TIMEOUT';
+
   const canFileDispute =
     (player.status === 'ELIMINATED' ||
-      (player.status === 'DISQUALIFIED' &&
-        (player.recap?.eliminationReason === 'SAFE_ZONE_VIOLATION' ||
-          player.recap?.eliminationReason === 'RED_ZONE_ELIMINATION'))) &&
+      (player.status === 'DISQUALIFIED' && (isZoneElim || isLivenessElim))) &&
     !player.activeDisputeId &&
     player.recap?.eliminatedAtMs &&
     nowMs - player.recap.eliminatedAtMs <= DISPUTE_WINDOW_MS;
-
-  const isZoneElim =
-    player.recap?.eliminationReason === 'SAFE_ZONE_VIOLATION' ||
-    player.recap?.eliminationReason === 'RED_ZONE_ELIMINATION';
 
   const exemptRemainingMs =
     player.safeZoneExemptUntilMs && player.safeZoneExemptUntilMs > nowMs
@@ -564,9 +569,47 @@ export default function PlayPage() {
         </div>
       )}
 
+      {/* Intermission Safe-House Ceasefire Banner (always accessible & links to MY PASS!) */}
+      {phase === 'PAUSED' && gameState?.pauseMode === 'INTERMISSION' && (
+        <div className="border-b-2 border-amber-signal bg-amber-signal/15 px-4 py-3 text-ink">
+          <div className="mx-auto flex max-w-lg flex-col gap-2 text-center">
+            <p className="font-mono text-xs font-bold uppercase tracking-[0.16em] text-amber-bright">
+              INTERMISSION — CEASEFIRE ({gameState.intermissionState?.venueLabel || 'GYANMANDIR AUDITORIUM'})
+            </p>
+            <p className="text-[11px] text-titanium">
+              All tags, Red/Safe Zones &amp; 5-min timers paused.
+              {gameState.intermissionState?.resumeAtMs && gameState.intermissionState.resumeAtMs > nowMs
+                ? ` Round ${gameState.intermissionState.nextRoundNumber} in ${formatCountdown(gameState.intermissionState.resumeAtMs - nowMs)}.`
+                : ''}
+            </p>
+            <button
+              type="button"
+              onClick={() => setHudView('PASS')}
+              className="touch-target mx-auto w-full max-w-xs bg-amber-signal px-4 py-2.5 font-mono text-xs font-bold uppercase tracking-[0.16em] text-obsidian"
+            >
+              Open My Pass (Food &amp; Jamming)
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Concentric Yellow Warning Zone Escape Countdown (visible on TARGET & RADAR!) */}
-      {player.status === 'ALIVE' && player.yellowZoneState?.active && (
+      {player.status === 'ALIVE' && phase !== 'PAUSED' && player.yellowZoneState?.active && (
         <YellowZoneEscapeBanner yellowZone={player.yellowZoneState} nowMs={nowMs} />
+      )}
+
+      {/* Unified 5-Min Liveness Recovery Banners (GPS OFF / OFFLINE / Recovered) */}
+      {player.status === 'ALIVE' && phase !== 'PAUSED' && (
+        <LivenessRecoveryBanner
+          gpsState={gps.state}
+          gpsOffExpiresAtMs={gps.gpsOffExpiresAtMs ?? player.liveness?.gpsOffExpiresAtMs ?? null}
+          isNetworkOffline={!online || gps.isNetworkOffline}
+          offlineExpiresAtMs={gps.offlineExpiresAtMs}
+          exemptUntilMs={player.liveness?.exemptUntilMs ?? null}
+          recoveredToast={gps.recoveredToast}
+          nowMs={nowMs}
+          onRetryNow={gps.retryNow}
+        />
       )}
 
       {/* Live Coordinator Announcement Banner */}
@@ -861,14 +904,14 @@ export default function PlayPage() {
                 </div>
               )}
 
-              {/* GPS Status + Wake Lock + TARGET / RADAR Segmented Switch */}
+              {/* GPS Status + Wake Lock + TARGET / RADAR / MY PASS Segmented Switch */}
               <div className="flex items-center justify-between gap-2">
-                <div className="grid flex-1 grid-cols-2 border border-hairline bg-graphite p-0.5 font-mono text-[10px] font-semibold uppercase tracking-[0.14em]">
+                <div className="grid flex-1 grid-cols-3 border border-hairline bg-graphite p-0.5 font-mono text-[10px] font-semibold uppercase tracking-[0.12em]">
                   <button
                     type="button"
                     onClick={() => setHudView('TARGET')}
                     className={cn(
-                      'flex items-center justify-center gap-1.5 py-2 transition',
+                      'flex items-center justify-center gap-1 py-2 transition',
                       hudView === 'TARGET' ? 'bg-ink text-obsidian' : 'text-muted'
                     )}
                   >
@@ -879,12 +922,26 @@ export default function PlayPage() {
                     type="button"
                     onClick={() => setHudView('RADAR')}
                     className={cn(
-                      'flex items-center justify-center gap-1.5 py-2 transition',
+                      'flex items-center justify-center gap-1 py-2 transition',
                       hudView === 'RADAR' || revealActive ? 'bg-crimson text-ink' : 'text-muted'
                     )}
                   >
                     <Radar className="h-3.5 w-3.5" />
                     Radar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setHudView('PASS')}
+                    className={cn(
+                      'relative flex items-center justify-center gap-1 py-2 transition',
+                      hudView === 'PASS' ? 'bg-amber-signal text-obsidian' : 'text-muted'
+                    )}
+                  >
+                    My Pass
+                    {(gameState?.passConfig?.passRedemptionOpen || gameState?.pauseMode === 'INTERMISSION') &&
+                      hudView !== 'PASS' && (
+                        <span className="h-2 w-2 rounded-full bg-amber-signal" />
+                      )}
                   </button>
                 </div>
 
@@ -947,7 +1004,16 @@ export default function PlayPage() {
                 </div>
               )}
 
-              {(hudView === 'RADAR' || revealActive) ? (
+              {hudView === 'PASS' ? (
+                <MyPassCard
+                  publicCode={player.publicCode || `BLK-${String(player.badgeNumber).padStart(3, '0')}`}
+                  displayName={player.displayName}
+                  branch={player.branch}
+                  year={player.year}
+                  pass={player.pass}
+                  nowMs={nowMs}
+                />
+              ) : (hudView === 'RADAR' || revealActive) ? (
                 <div className="flex flex-col gap-2">
                   {(player.hunterViewTargetHold || targetLoc?.isOnHold) && !revealActive && (
                     <div className="border border-amber-signal bg-amber-signal/15 px-3 py-2 text-center font-mono text-[10px] font-bold uppercase tracking-wider text-amber-bright">
@@ -1111,15 +1177,23 @@ export default function PlayPage() {
                     <button
                       type="button"
                       onClick={() => {
-                        setDisputeReason(isZoneElim ? 'SAFE_ZONE_GPS_DRIFT' : 'SAFE_ZONE');
+                        setDisputeReason(
+                          isLivenessElim
+                            ? 'CONNECTION_OR_GPS_DROP'
+                            : isZoneElim
+                              ? 'SAFE_ZONE_GPS_DRIFT'
+                              : 'SAFE_ZONE'
+                        );
                         setDisputeOpen(true);
                       }}
                       className="touch-target mt-4 flex w-full items-center justify-center gap-2 border border-amber-signal/50 bg-amber-signal/10 px-4 py-2.5 font-mono text-[11px] font-semibold uppercase tracking-[0.14em] text-amber-bright hover:bg-amber-signal/20"
                     >
                       <Flag className="h-3.5 w-3.5" />
-                      {isZoneElim
-                        ? 'Appeal False GPS Drift (5m Window)'
-                        : 'Flag Rule Dispute (5m Window)'}
+                      {isLivenessElim
+                        ? 'Appeal Connection / GPS Drop (5m Window)'
+                        : isZoneElim
+                          ? 'Appeal False GPS Drift (5m Window)'
+                          : 'Flag Rule Dispute (5m Window)'}
                     </button>
                   )
                 )}
@@ -1237,9 +1311,23 @@ export default function PlayPage() {
         </div>
       )}
 
-      {/* Full-Screen Pause Overlay */}
+      {/* Observer Mode also gets direct access to digital MY PASS */}
+      {(player.status === 'ELIMINATED' || player.status === 'DISQUALIFIED') && phase !== 'ENDED' && (
+        <div className="mx-auto mt-4 w-full max-w-lg px-4">
+          <MyPassCard
+            publicCode={player.publicCode || `BLK-${String(player.badgeNumber).padStart(3, '0')}`}
+            displayName={player.displayName}
+            branch={player.branch}
+            year={player.year}
+            pass={player.pass}
+            nowMs={nowMs}
+          />
+        </div>
+      )}
+
+      {/* Full-Screen Pause Overlay (EMERGENCY_PAUSE only — INTERMISSION keeps MY PASS interactive!) */}
       <AnimatePresence>
-        {phase === 'PAUSED' && (
+        {phase === 'PAUSED' && gameState?.pauseMode !== 'INTERMISSION' && (
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
@@ -1357,6 +1445,7 @@ export default function PlayPage() {
                   className="touch-target border border-hairline-active bg-obsidian px-3 text-xs text-ink"
                 >
                   <option value="SAFE_ZONE_GPS_DRIFT">False Safe Zone GPS Drift</option>
+                  <option value="CONNECTION_OR_GPS_DROP">Connection / GPS Drop</option>
                   <option value="SAFE_ZONE">Tagged inside Safe Zone</option>
                   <option value="PHYSICAL_CONTACT">Running / physical contact</option>
                   <option value="ACCIDENTAL_SCAN">Accidental / invalid scan</option>

@@ -134,7 +134,19 @@ export const DEFAULT_GPS_SETTINGS = {
   maxSnapshotAgeSeconds: 120,
   marshalCanViewAllGps: false,
   teleportSpeedThresholdMps: 12,
+  livenessWatchdogEnabled: true,
+  livenessEnforcementMode: 'AUTO_ELIMINATE' as const,
+  gpsOffTimeoutSeconds: 300,
+  offlineTimeoutSeconds: 300,
+  appClosedTimeoutSeconds: 300,
+  staleWarningAfterSeconds: 75,
+  livenessGraceSeconds: 10,
+  livenessReentryCooldownSeconds: 60,
+  roundResumeGraceSeconds: 90,
 };
+
+export const LIVENESS_LIVE_DEVICE_RULE =
+  'Live Device Rule (5-Min Limit): Keep your phone online, GPS enabled, and BLACKOUT open during active rounds. Turning off Location, disconnecting Internet, or closing the app starts a 5-minute recovery countdown—failing to restore connection/GPS before zero results in elimination. If your phone battery dies, visit a Marshal immediately for a phone-swap exemption.';
 
 export const REVEAL_EXPIRY_GRACE_MS = 2000;
 export const GPS_SAFE_HYSTERESIS_METERS = 10;

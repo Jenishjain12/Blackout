@@ -380,6 +380,9 @@ export async function executeAtomicTag(
       targetId: null,
       hunterId: null,
       isPingExposed: false,
+      gpsOffExpiresAtMs: null,
+      pendingLivenessReview: false,
+      pendingLivenessReason: null,
       eliminatedAtMs: nowMs,
       eliminatedById: hunter.playerId,
       eliminatedByName: hunter.displayName,
@@ -390,6 +393,16 @@ export async function executeAtomicTag(
       updatedAtMs: nowMs,
     };
     tx.set(targetRef, updatedTarget);
+    tx.set(
+      db.collection('player_locations').doc(target.playerId),
+      {
+        gpsOffStartedAtMs: null,
+        gpsOffExpiresAtMs: null,
+        offlineTimerFrozenRemainingMs: null,
+        gpsOffTimerFrozenRemainingMs: null,
+      },
+      { merge: true }
+    );
 
     // 3. Rewire Inherited Target's hunter pointer (unless game ended or 1v1 where inherited === hunter)
     let updatedInherited: PlayerAdminDoc | null = null;

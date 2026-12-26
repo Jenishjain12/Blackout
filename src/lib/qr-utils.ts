@@ -5,7 +5,7 @@
 // (`BLK:CHK:{checkpointId}:{bucket}:{truncatedHmac}`).
 // ==============================================================================
 
-export type QrKind = 'CLAIM' | 'TAG' | 'CHECKPOINT' | 'CHECKPOINT_ROTATING' | 'UNKNOWN';
+export type QrKind = 'CLAIM' | 'TAG' | 'CHECKPOINT' | 'CHECKPOINT_ROTATING' | 'PASS' | 'UNKNOWN';
 
 export interface ParsedQrPayload {
   kind: QrKind;
@@ -19,6 +19,11 @@ export interface ParsedQrPayload {
 export const QR_PREFIX_CLAIM = 'BLK:CLAIM:';
 export const QR_PREFIX_TAG = 'BLK:TAG:';
 export const QR_PREFIX_CHECKPOINT = 'BLK:CHK:';
+export const QR_PREFIX_PASS = 'BLK:PASS:';
+
+export function buildPassQrPayload(passToken: string): string {
+  return `${QR_PREFIX_PASS}${passToken.trim()}`;
+}
 
 export function buildClaimQrPayload(joinCode: string): string {
   return `${QR_PREFIX_CLAIM}${joinCode.trim().toUpperCase()}`;
@@ -40,6 +45,13 @@ export function parseQrPayload(rawInput: string): ParsedQrPayload {
     return {
       kind: 'CLAIM',
       token: raw.slice(QR_PREFIX_CLAIM.length).trim().toUpperCase(),
+      raw,
+    };
+  }
+  if (upper.startsWith(QR_PREFIX_PASS)) {
+    return {
+      kind: 'PASS',
+      token: raw.slice(QR_PREFIX_PASS.length).trim(),
       raw,
     };
   }
@@ -90,11 +102,26 @@ export function parseQrPayload(rawInput: string): ParsedQrPayload {
 }
 
 export function describeWrongQrError(
-  expected: 'CLAIM' | 'TAG' | 'CHECKPOINT',
+  expected: 'CLAIM' | 'TAG' | 'CHECKPOINT' | 'PASS',
   actual: QrKind
 ): string {
   if (actual === expected || (expected === 'CHECKPOINT' && actual === 'CHECKPOINT_ROTATING')) {
     return '';
+  }
+  if (actual === 'PASS') {
+    return "That's a Safe House Food/Jamming Pass QR — use it at the Auditorium Desk scanner (/marshal/passes).";
+  }
+  if (expected === 'PASS') {
+    if (actual === 'TAG') {
+      return 'Back elimination QR scanned — open MY PASS on /play.';
+    }
+    if (actual === 'CLAIM') {
+      return 'Badge Claim QR scanned — open MY PASS on /play.';
+    }
+    if (actual === 'CHECKPOINT' || actual === 'CHECKPOINT_ROTATING') {
+      return 'Checkpoint QR scanned — open MY PASS on /play.';
+    }
+    return 'Unrecognized pass QR. Ask the player to open MY PASS on /play.';
   }
   if (actual === 'CHECKPOINT' || actual === 'CHECKPOINT_ROTATING') {
     return "That's an outdoor Checkpoint QR — open CHECK-IN to scan it during a Blackout Wave.";

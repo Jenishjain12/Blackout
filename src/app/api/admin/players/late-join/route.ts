@@ -13,6 +13,7 @@ import {
   hashBackupCode,
   planLateJoinSplice,
 } from '@/lib/game-engine';
+import { createPassTokenBundle } from '@/lib/pass-engine';
 import {
   composePlayerPrivateDoc,
   gameStateRef,
@@ -93,6 +94,7 @@ export async function POST(req: Request) {
         qrToken: generateQrToken(),
         backupCode,
         backupCodeHash: hashBackupCode(backupCode),
+        ...createPassTokenBundle(),
         targetId: null,
         hunterId: null,
         tagsCount: 0,

@@ -43,6 +43,11 @@ const RULES = [
     title: 'Confidential Compliance Photos',
     text: 'To verify missing or covered back QR placards, hunters or Marshals may snap a back-angle photo strictly outdoors (no faces or private rooms). Photos are visible only to Event Control during the event and deleted after Pravah 2027. Taking photos in washrooms or restricted rooms results in immediate DQ.',
   },
+  {
+    num: '09',
+    title: 'Live Device Rule (5-Min Limit)',
+    text: 'Keep your phone online, GPS enabled, and BLACKOUT open during active rounds. Turning off Location, disconnecting Internet, or closing the app starts a 5-minute recovery countdown—failing to restore connection/GPS before zero results in elimination. If your phone battery dies, visit a Marshal immediately for a phone-swap exemption.',
+  },
 ];
 
 export function PrintableRulesPoster() {

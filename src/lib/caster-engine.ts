@@ -88,6 +88,10 @@ export function buildCastFeedPayload(input: {
   const locById = new Map(locations.map((l) => [l.playerId, l]));
   const alivePlayers = players.filter((p) => p.status === 'ALIVE');
   const activeRestrictedCount = alivePlayers.filter((p) => Boolean(p.isRestricted)).length;
+  const offlineCount = alivePlayers.filter(
+    (p) => p.livenessState === 'OFFLINE' || p.livenessState === 'APP_CLOSED'
+  ).length;
+  const gpsOffCount = alivePlayers.filter((p) => p.livenessState === 'GPS_OFF').length;
   const waveActive = Boolean(
     gameState.activeWave?.status === 'ACTIVE' &&
       nowMs <= gameState.activeWave.endsAtMs
@@ -356,6 +360,8 @@ export function buildCastFeedPayload(input: {
     totalCheckedIn: gameState.totalCheckedIn,
     eliminationsLast5Min,
     activeRestrictedCount,
+    offlineCount,
+    gpsOffCount,
     topStreakTags,
     proximitySummary,
     sectorHeat,

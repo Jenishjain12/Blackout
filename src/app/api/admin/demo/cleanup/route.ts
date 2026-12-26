@@ -84,6 +84,13 @@ export async function POST(req: Request) {
     for (const z of demoZonesSnap.docs) {
       batch.delete(z.ref);
     }
+    const demoPassRedsSnap = await db
+      .collection('pass_redemptions')
+      .where('isDemo', '==', true)
+      .get();
+    for (const pr of demoPassRedsSnap.docs) {
+      batch.delete(pr.ref);
+    }
     batch.delete(db.collection('awards_summary').doc('current'));
     const replayMetaSnap = await db.collection('replay_compiled').doc('meta').get();
     if (replayMetaSnap.exists && replayMetaSnap.data()?.isDemo === true) {

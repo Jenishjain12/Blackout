@@ -79,6 +79,75 @@ export async function POST(req: Request) {
   }
 
   try {
+    if (step === 'SIM_GPS_OFF') {
+      const target = alive[0];
+      const startedAtMs = nowMs - 280_000; // 4m 40s elapsed -> 00:20 LEFT!
+      const expiresAtMs = nowMs + 20_000;
+      const batch = db.batch();
+      batch.set(
+        db.collection('player_locations').doc(target.playerId),
+        {
+          playerId: target.playerId,
+          lastSeenAtMs: nowMs,
+          serverUpdatedAtMs: nowMs,
+          gpsHealth: 'PERMISSION_DENIED',
+          lastClientEvent: 'GPS_ERROR',
+          gpsOffStartedAtMs: startedAtMs,
+          gpsOffExpiresAtMs: expiresAtMs,
+          isDemo: true,
+        },
+        { merge: true }
+      );
+      batch.set(
+        db.collection('players_admin').doc(target.playerId),
+        {
+          livenessState: 'GPS_OFF',
+          gpsOffExpiresAtMs: expiresAtMs,
+          gpsPermissionState: 'DENIED',
+          updatedAtMs: nowMs,
+        },
+        { merge: true }
+      );
+      await batch.commit();
+      return NextResponse.json({
+        ok: true,
+        step: 'SIM_GPS_OFF',
+        message: `${target.displayName} simulated GPS OFF (4m 40s elapsed — 00:20 remaining!).`,
+      });
+    }
+
+    if (step === 'SIM_OFFLINE') {
+      const target = alive[0];
+      const staleAtMs = nowMs - 140_000; // 2m 20s silent -> ~2m 40s LEFT!
+      const batch = db.batch();
+      batch.set(
+        db.collection('player_locations').doc(target.playerId),
+        {
+          playerId: target.playerId,
+          lastSeenAtMs: staleAtMs,
+          serverUpdatedAtMs: staleAtMs,
+          gpsHealth: 'OK',
+          lastClientEvent: 'PING_OK',
+          isDemo: true,
+        },
+        { merge: true }
+      );
+      batch.set(
+        db.collection('players_admin').doc(target.playerId),
+        {
+          livenessState: 'OFFLINE',
+          updatedAtMs: nowMs,
+        },
+        { merge: true }
+      );
+      await batch.commit();
+      return NextResponse.json({
+        ok: true,
+        step: 'SIM_OFFLINE',
+        message: `${target.displayName} simulated OFFLINE (2m 20s silent — ~02:40 remaining!).`,
+      });
+    }
+
     if (step === 'STEP_YELLOW_ZONE') {
       const target = alive[0];
       const yState = {

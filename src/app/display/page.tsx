@@ -25,17 +25,19 @@ import type { CeremonySlide, ReplayFullPayload } from '@/types/game';
 export default function DisplayPage() {
   const { gameState, sectors, geoZones, events, connected } = usePublicGameStream(25);
   const { nowMs, offsetMs } = useServerClock(gameState?.serverTimeMs);
+  const isIntermission =
+    gameState?.phase === 'PAUSED' && gameState?.pauseMode === 'INTERMISSION';
   const {
     prefs: stageSensory,
     updatePrefs: updateStageSensory,
     preRollRemainingMs,
   } = usePlayerSensory({
-    gameState,
+    gameState: isIntermission ? null : gameState, // Auto-mute automated stage SFX during Intermission!
     player: null,
     clockOffsetMs: offsetMs,
     stageMode: true,
   });
-  const stageAudioOn = stageSensory.mode === 'SOUND_AND_HAPTICS';
+  const stageAudioOn = stageSensory.mode === 'SOUND_AND_HAPTICS' && !isIntermission;
   const [fullscreen, setFullscreen] = useState(false);
   const [revealBlips, setRevealBlips] = useState<
     Array<{
@@ -155,6 +157,81 @@ export default function DisplayPage() {
     gameState?.aliveCount ?? 0,
     1
   );
+
+  if (isIntermission) {
+    const inter = gameState?.intermissionState;
+    const remMs = inter?.resumeAtMs ? Math.max(0, inter.resumeAtMs - nowMs) : null;
+    return (
+      <main
+        className="relative flex h-screen w-screen flex-col items-center justify-between overflow-hidden bg-obsidian p-10 text-ink"
+        style={{
+          backgroundImage:
+            'radial-gradient(circle at 50% 42%, rgba(217, 119, 6, 0.16), rgba(9, 9, 11, 0.96) 62%)',
+        }}
+      >
+        {/* Slow ambient concentric radar rings */}
+        <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+          <div className="h-[460px] w-[460px] rounded-full border border-amber-signal/15 motion-safe:animate-ping" style={{ animationDuration: '6s' }} />
+          <div className="absolute h-[680px] w-[680px] rounded-full border border-amber-signal/10" />
+        </div>
+
+        <header className="relative z-10 flex w-full items-center justify-between">
+          <div>
+            <p className="font-mono text-xs uppercase tracking-[0.3em] text-amber-bright">
+              BLACKOUT // PRAVAH 2027 • SKIT JAIPUR
+            </p>
+            <p className="mt-1 font-mono text-[11px] uppercase tracking-[0.22em] text-muted">
+              {inter?.venueLabel || 'GYANMANDIR AUDITORIUM'}
+            </p>
+          </div>
+          <span className="border border-amber-signal/50 bg-amber-signal/10 px-4 py-1.5 font-mono text-[11px] font-bold uppercase tracking-[0.18em] text-amber-bright">
+            STAGE AUDIO MUTED
+          </span>
+        </header>
+
+        <section className="relative z-10 flex flex-col items-center text-center">
+          <span className="border border-amber-signal bg-amber-signal/15 px-5 py-1.5 font-mono text-xs font-bold uppercase tracking-[0.24em] text-amber-bright">
+            {inter?.actLabel || 'FIELD RATIONS // FOYER'}
+          </span>
+          <h1 className="mt-6 text-5xl font-bold tracking-[0.12em] text-ink lg:text-7xl">
+            {inter?.title || 'SAFE HOUSE // INTERMISSION'}
+          </h1>
+          <p className="mt-8 font-mono text-xs uppercase tracking-[0.28em] text-muted">
+            {remMs !== null && remMs > 0
+              ? `ROUND ${inter?.nextRoundNumber ?? 2} DISPATCH IN`
+              : 'STANDBY — NEXT DISPATCH'}
+          </p>
+          <p className="tabular mt-2 font-mono text-7xl font-bold tracking-wider text-amber-bright lg:text-9xl">
+            {remMs !== null && remMs > 0 ? formatCountdown(remMs) : '--:--'}
+          </p>
+          <p className="mt-4 font-mono text-xs uppercase tracking-[0.2em] text-titanium">
+            OPEN &ldquo;MY PASS&rdquo; ON /PLAY FOR FOOD &amp; JAMMING ENTRY
+          </p>
+        </section>
+
+        <footer className="relative z-10 grid w-full max-w-5xl grid-cols-4 gap-4 border-t border-hairline pt-6 text-center">
+          <div>
+            <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-muted">SURVIVORS ALIVE</p>
+            <p className="tabular mt-1 font-mono text-3xl font-bold text-emerald-bright">{gameState?.aliveCount ?? 0}</p>
+          </div>
+          <div>
+            <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-muted">SIGNAL LOST</p>
+            <p className="tabular mt-1 font-mono text-3xl font-bold text-crimson-bright">{gameState?.totalEliminations ?? 0}</p>
+          </div>
+          <div>
+            <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-muted">ROUND COMPLETE</p>
+            <p className="tabular mt-1 font-mono text-3xl font-bold text-ink">R{inter?.completedRoundNumber ?? 1}</p>
+          </div>
+          <div>
+            <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-muted">ROUND {inter?.nextRoundNumber ?? 2} LOOP</p>
+            <p className={cn('mt-1 font-mono text-2xl font-bold uppercase', inter?.stagedLoopReady ? 'text-emerald-bright' : 'text-amber-bright')}>
+              {inter?.stagedLoopReady ? 'STAGED' : 'PENDING'}
+            </p>
+          </div>
+        </footer>
+      </main>
+    );
+  }
 
   return (
     <main className="bg-tactical-grid flex h-screen w-screen flex-col overflow-hidden bg-obsidian text-ink">
