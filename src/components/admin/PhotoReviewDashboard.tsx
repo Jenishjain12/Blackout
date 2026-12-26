@@ -11,7 +11,7 @@ import {
   VolumeX,
   ZoomIn,
 } from 'lucide-react';
-import { apiFetch, type ApiFetchError } from '@/lib/api-client';
+import { apiFetch, getIdTokenOrNull, type ApiFetchError } from '@/lib/api-client';
 import { scheduleHarmonicChime, unlockAudio } from '@/lib/audio-core';
 import { cn, formatTimeIST } from '@/lib/cn';
 import type { PhotoTagDoc, PhotoTagDqReason, PhotoTagRejectReason } from '@/types/game';
@@ -53,8 +53,51 @@ export function PhotoReviewDashboard({
   const [busy, setBusy] = useState(false);
   const [soundOn, setSoundOn] = useState(false);
   const [lastApprovedId, setLastApprovedId] = useState<string | null>(null);
+  const [currentBlobUrl, setCurrentBlobUrl] = useState<string | null>(null);
+  const [imgLoading, setImgLoading] = useState(false);
+  const [imgError, setImgError] = useState<string | null>(null);
+  const blobCacheRef = useRef<Map<string, string>>(new Map());
+  const inFlightRef = useRef<Set<string>>(new Set());
   const prevPendingRef = useRef(0);
   const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const fetchAuthenticatedBlob = useCallback(
+    async (tagId: string): Promise<string> => {
+      const cached = blobCacheRef.current.get(tagId);
+      if (cached) return cached;
+
+      const headers: Record<string, string> = {};
+      if (requireAdminAuth) {
+        const token = await getIdTokenOrNull();
+        if (token) headers.Authorization = `Bearer ${token}`;
+      }
+      const res = await fetch(`/api/review/photo-tags/${tagId}/image`, {
+        headers,
+        credentials: 'include',
+        cache: 'no-store',
+      });
+      if (!res.ok) {
+        const errJson = (await res.json().catch(() => null)) as { error?: string } | null;
+        throw new Error(errJson?.error || `Failed to load photo (${res.status}).`);
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      blobCacheRef.current.set(tagId, url);
+      return url;
+    },
+    [requireAdminAuth]
+  );
+
+  // Revoke object URLs on unmount to avoid memory leaks
+  useEffect(() => {
+    const cache = blobCacheRef.current;
+    return () => {
+      for (const url of cache.values()) {
+        URL.revokeObjectURL(url);
+      }
+      cache.clear();
+    };
+  }, []);
 
   const notify = useCallback(
     (msg: string, kind: 'ok' | 'err' = 'ok') => {
@@ -111,14 +154,53 @@ export function PhotoReviewDashboard({
     setZoomed(false);
   }, [current?.id, current?.claimedTargetPublicCode]);
 
-  // Prefetch next 2 images so advancing takes 0ms!
+  // Load current photo with Bearer token (Admin) or session cookie (Reviewer/Marshal)
+  useEffect(() => {
+    if (!current) {
+      setCurrentBlobUrl(null);
+      setImgError(null);
+      setImgLoading(false);
+      return;
+    }
+    const cached = blobCacheRef.current.get(current.id);
+    if (cached) {
+      setCurrentBlobUrl(cached);
+      setImgError(null);
+      setImgLoading(false);
+      return;
+    }
+    let active = true;
+    setCurrentBlobUrl(null);
+    setImgError(null);
+    setImgLoading(true);
+    fetchAuthenticatedBlob(current.id)
+      .then((url) => {
+        if (active) setCurrentBlobUrl(url);
+      })
+      .catch((err) => {
+        if (active) setImgError(err instanceof Error ? err.message : 'Unable to load photo.');
+      })
+      .finally(() => {
+        if (active) setImgLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [current, fetchAuthenticatedBlob]);
+
+  // Authenticated prefetch for next 2 images so advancing takes 0ms!
   useEffect(() => {
     const nextTwo = items.slice(selectedIdx + 1, selectedIdx + 3);
     for (const item of nextTwo) {
-      const img = new Image();
-      img.src = `/api/review/photo-tags/${item.id}/image`;
+      if (blobCacheRef.current.has(item.id) || inFlightRef.current.has(item.id)) continue;
+      inFlightRef.current.add(item.id);
+      fetchAuthenticatedBlob(item.id)
+        .catch(() => undefined)
+        .finally(() => {
+          inFlightRef.current.delete(item.id);
+        });
     }
-  }, [items, selectedIdx]);
+  }, [items, selectedIdx, fetchAuthenticatedBlob]);
 
   const decide = useCallback(
     async (
@@ -283,30 +365,40 @@ export function PhotoReviewDashboard({
       ) : (
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-[1.5fr_1fr]">
           {/* Left: High-Res Photo with Z Zoom & Watermark */}
-          <div className="relative overflow-hidden border border-hairline-active bg-black">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img
-              src={`/api/review/photo-tags/${current.id}/image`}
-              alt={`Photo-tag ${current.id}`}
-              onClick={() => setZoomed((v) => !v)}
-              className={cn(
-                'mx-auto max-h-[540px] w-full cursor-zoom-in object-contain transition-transform duration-150',
-                zoomed && 'scale-150 cursor-zoom-out'
-              )}
-            />
+          <div className="relative flex min-h-[320px] items-center justify-center overflow-hidden border border-hairline-active bg-black">
+            {imgLoading && <Loader2 className="h-6 w-6 animate-spin text-muted" />}
+            {imgError && (
+              <div className="border border-crimson/60 bg-crimson/10 px-4 py-3 font-mono text-xs text-crimson-bright">
+                {imgError}
+              </div>
+            )}
+            {currentBlobUrl && (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={currentBlobUrl}
+                alt={`Photo-tag ${current.id}`}
+                onClick={() => setZoomed((v) => !v)}
+                className={cn(
+                  'mx-auto max-h-[540px] w-full cursor-zoom-in object-contain transition-transform duration-150',
+                  zoomed && 'scale-150 cursor-zoom-out'
+                )}
+              />
+            )}
             <div className="pointer-events-none absolute inset-0 flex items-center justify-center opacity-15">
               <span className="-rotate-24 font-mono text-2xl font-black uppercase tracking-[0.25em] text-white">
                 CONFIDENTIAL • REVIEWER ONLY
               </span>
             </div>
-            <button
-              type="button"
-              onClick={() => setZoomed((v) => !v)}
-              className="absolute bottom-2 right-2 inline-flex items-center gap-1 border border-hairline bg-obsidian/85 px-2 py-1 font-mono text-[10px] uppercase text-ink"
-            >
-              <ZoomIn className="h-3 w-3" />
-              [Z] {zoomed ? '1×' : '2×'}
-            </button>
+            {currentBlobUrl && (
+              <button
+                type="button"
+                onClick={() => setZoomed((v) => !v)}
+                className="absolute bottom-2 right-2 inline-flex items-center gap-1 border border-hairline bg-obsidian/85 px-2 py-1 font-mono text-[10px] uppercase text-ink"
+              >
+                <ZoomIn className="h-3 w-3" />
+                [Z] {zoomed ? '1×' : '2×'}
+              </button>
+            )}
           </div>
 
           {/* Right: Telemetry, Conflicts & 1-2s Actions */}
